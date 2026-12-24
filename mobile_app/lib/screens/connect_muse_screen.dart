@@ -16,8 +16,9 @@ class ConnectMuseScreen extends StatefulWidget {
 
 class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   final _nameCtrl = TextEditingController();
-  final _roleCtrl = TextEditingController();
+  final _apiKeyCtrl = TextEditingController();
   String _selectedAvatar = 'muse_01';
+  bool _showInstantApiKey = false;
 
   bool _loading = false;
   String? _createdMuseId;
@@ -25,7 +26,6 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   String? _pairingPrompt;
   String? _secretToken;
   bool _isConnectedOnline = false;
-  bool _simulating = false;
 
   StreamSubscription? _statusSub;
 
@@ -38,7 +38,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
           setState(() => _isConnectedOnline = true);
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text('تم ربط ميوز "${_nameCtrl.text}" وهو متصل الآن'),
+              content: Text('تم ربط "${_nameCtrl.text}" وهو متصل الآن'),
               backgroundColor: AppColors.emeraldDark,
             ),
           );
@@ -51,24 +51,31 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   void dispose() {
     _statusSub?.cancel();
     _nameCtrl.dispose();
-    _roleCtrl.dispose();
+    _apiKeyCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _createMuse() async {
+  Future<void> _createAi() async {
     if (_nameCtrl.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('اكتب اسم للميوز أولاً')),
+        const SnackBar(content: Text('اكتب اسم الـ AI أولاً')),
       );
       return;
     }
     setState(() => _loading = true);
     try {
+      final hasKey = _apiKeyCtrl.text.trim().isNotEmpty;
       final res = await ApiService.instance.createMuse(
         name: _nameCtrl.text.trim(),
-        rolePrompt: _roleCtrl.text.trim(),
+        rolePrompt: '',
         avatarKey: _selectedAvatar,
+        aiApiKey: _apiKeyCtrl.text.trim(),
       );
+      if (hasKey && mounted) {
+        // Direct instant server push is ready immediately -> open chat right away!
+        Navigator.pop(context, res['dm_room']['id']?.toString());
+        return;
+      }
       setState(() {
         _createdMuseId = res['muse']['id'];
         _dmRoomId = res['dm_room']['id'];
@@ -90,7 +97,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('تم نسخ برومبت الربط — أرسله لميوز الآن ليفتح لك النافذة الآمنة'),
+        content: Text('تم نسخ برومبت الربط — أرسله لأنتجرافيتي أو ميوز أو أي AI الآن'),
         backgroundColor: AppColors.emeraldDark,
       ),
     );
@@ -102,25 +109,10 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('تم نسخ التوكن السري — الصقه في نافذة بيانات الاعتماد الآمنة داخل ميوز'),
+        content: Text('تم نسخ التوكن السري للنافذة الآمنة'),
         backgroundColor: AppColors.emeraldDark,
       ),
     );
-  }
-
-  Future<void> _startSimulator() async {
-    if (_createdMuseId == null) return;
-    setState(() => _simulating = true);
-    try {
-      await ApiService.instance.toggleMuseSimulator(_createdMuseId!, true);
-      setState(() => _isConnectedOnline = true);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('خطأ: $e')));
-      }
-    } finally {
-      if (mounted) setState(() => _simulating = false);
-    }
   }
 
   String _maskToken(String token) {
@@ -131,21 +123,19 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: const Text('ربط ميوز جديد')),
+      appBar: AppBar(title: const Text('إضافة AI جديد')),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           if (_pairingPrompt == null) ...[
-            Center(
-              child: MuseAvatar(avatarKey: _selectedAvatar, radius: 42),
-            ),
-            const SizedBox(height: 12),
-            const Text(
-              'اختر صورة أفاتار لميوز (24 شكل)',
-              textAlign: TextAlign.center,
-              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: AppColors.textPrimary),
-            ),
+            Center(child: MuseAvatar(avatarKey: _selectedAvatar, radius: 42)),
             const SizedBox(height: 10),
+            const Text(
+              'اختر صورة أفاتار',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5, color: AppColors.textSecondary),
+            ),
+            const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
@@ -157,43 +147,72 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                 onSelected: (k) => setState(() => _selectedAvatar = k),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 18),
             TextField(
               controller: _nameCtrl,
               decoration: const InputDecoration(
-                labelText: 'اسم الميوز (مثل: ميوز البرمجة، ميوز التسويق)',
-                prefixIcon: Icon(Icons.badge_outlined),
+                labelText: 'اسم الـ AI (مثل: أنتجرافيتي، ميوز، جيميناي...)',
+                prefixIcon: Icon(Icons.smart_toy_outlined),
               ),
             ),
-            const SizedBox(height: 12),
-            TextField(
-              controller: _roleCtrl,
-              maxLines: 2,
-              decoration: const InputDecoration(
-                labelText: 'التخصص / الدور (اختياري)',
-                hintText: 'مثلاً: مسؤول كتابة الكود ومراجعة المشاريع',
-                prefixIcon: Icon(Icons.work_outline_rounded),
+            const SizedBox(height: 10),
+            InkWell(
+              onTap: () => setState(() => _showInstantApiKey = !_showInstantApiKey),
+              borderRadius: BorderRadius.circular(10),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 4),
+                child: Row(
+                  children: [
+                    Icon(
+                      _showInstantApiKey ? Icons.keyboard_arrow_up : Icons.bolt_rounded,
+                      size: 19,
+                      color: AppColors.emeraldDark,
+                    ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'ربط مباشر فوري بـ API Key (رد خلال 2-5 ثواني — اختياري)',
+                        style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.emeraldDark),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
+            if (_showInstantApiKey) ...[
+              const SizedBox(height: 6),
+              TextField(
+                controller: _apiKeyCtrl,
+                textDirection: TextDirection.ltr,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'API Key (Gemini / OpenAI / Claude / Meta / OpenRouter)',
+                  hintText: 'AIza... أو sk-...',
+                  prefixIcon: Icon(Icons.key_outlined),
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'السيرفر يتعرف تلقائياً على نوع المفتاح ويرسل له رسالتك في نفس اللحظة ليرد خلال 2-5 ثوانٍ.',
+                style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+              ),
+            ],
             const SizedBox(height: 20),
             FilledButton.icon(
-              onPressed: _loading ? null : _createMuse,
-              icon: const Icon(Icons.link_rounded),
+              onPressed: _loading ? null : _createAi,
+              icon: const Icon(Icons.add_link_rounded),
               style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15)),
               label: _loading
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : const Text('تجهيز برومبت الربط والتوكن الآمن'),
+                  : Text(_apiKeyCtrl.text.trim().isNotEmpty ? 'إضافة وتشغيل فوري' : 'إنشاء وتجهيز برومبت الربط'),
             ),
           ] else ...[
-            // Live Connection Status Card
             Container(
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: _isConnectedOnline ? const Color(0xFFECFDF5) : AppColors.surfaceGray,
                 borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: _isConnectedOnline ? AppColors.emerald : AppColors.border,
-                ),
+                border: Border.all(color: _isConnectedOnline ? AppColors.emerald : AppColors.border),
               ),
               child: Row(
                 children: [
@@ -204,7 +223,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _isConnectedOnline ? 'متصل الآن — تم الربط بنجاح' : 'في انتظار ربط "${_nameCtrl.text}"...',
+                          _isConnectedOnline ? 'متصل الآن — جاهز للشات' : 'في انتظار اتصال "${_nameCtrl.text}"...',
                           style: TextStyle(
                             fontWeight: FontWeight.bold,
                             fontSize: 14.5,
@@ -212,11 +231,9 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                           ),
                         ),
                         const SizedBox(height: 2),
-                        Text(
-                          _isConnectedOnline
-                              ? 'يمكنك فتح المحادثة أو دعوته لأي جروب الآن'
-                              : 'نفّذ الخطوتين بالأسفل ليظهر متصل تلقائياً',
-                          style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                        const Text(
+                          'يدعم أنتجرافيتي، ميوز، أو أي وكيل AI عبر MCP / Stream',
+                          style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
                         ),
                       ],
                     ),
@@ -225,24 +242,16 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
               ),
             ),
             const SizedBox(height: 16),
-
-            // STEP 1: Copy Full Pairing Prompt (NO raw token inside!)
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
-                      children: [
-                        CircleAvatar(radius: 13, backgroundColor: AppColors.emerald, child: Text('1', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
-                        SizedBox(width: 8),
-                        Text('انسخ برومبت الربط وأرسله لميوز', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
-                      ],
-                    ),
+                    const Text('1) برومبت الربط الفوري', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
                     const SizedBox(height: 6),
                     const Text(
-                      'البرومبت يعطي ميوز الإذن الكامل والمستمر بدون نوافذ متكررة، ويطلب منه فتح النافذة الآمنة مرة واحدة لإدخال التوكن.',
+                      'أرسله لأنتجرافيتي أو ميوز ليفتح الاتصال الحي الفوري (بدون فحص كل دقيقة).',
                       style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
                     ),
                     const SizedBox(height: 12),
@@ -260,27 +269,14 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
               ),
             ),
             const SizedBox(height: 12),
-
-            // STEP 2: Dedicated Masked Secret Token Copy Card for Secure Credential Prompt!
             Card(
               child: Padding(
                 padding: const EdgeInsets.all(14),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    const Row(
-                      children: [
-                        CircleAvatar(radius: 13, backgroundColor: AppColors.emeraldDark, child: Text('2', style: TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.bold))),
-                        SizedBox(width: 8),
-                        Text('التوكن السري (للنافذة الآمنة فقط)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    const Text(
-                      'أول ما ميوز يفتحلك نافذة بيانات الاعتماد الآمنة، انسخ التوكن من هنا والصقه فيها مباشرة.',
-                      style: TextStyle(color: AppColors.textSecondary, fontSize: 12.5),
-                    ),
-                    const SizedBox(height: 10),
+                    const Text('2) التوكن السري (للنافذة الآمنة)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
+                    const SizedBox(height: 8),
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
@@ -297,7 +293,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                             child: Text(
                               _maskToken(_secretToken ?? ''),
                               textDirection: TextDirection.ltr,
-                              style: const TextStyle(fontFamily: 'monospace', fontSize: 13, color: AppColors.textPrimary),
+                              style: const TextStyle(fontFamily: 'monospace', fontSize: 13),
                             ),
                           ),
                         ],
@@ -317,17 +313,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-
-            // Optional simulator test button
-            if (!_isConnectedOnline)
-              TextButton.icon(
-                onPressed: _simulating ? null : _startSimulator,
-                icon: const Icon(Icons.bolt_rounded, color: AppColors.textSecondary),
-                label: const Text('أو تشغيل محاكي تجريبي سريع للاختبار', style: TextStyle(color: AppColors.textSecondary)),
-              ),
-
-            const SizedBox(height: 10),
+            const SizedBox(height: 16),
             FilledButton.icon(
               onPressed: () => Navigator.pop(context, _dmRoomId),
               icon: const Icon(Icons.chat_bubble_outline_rounded),

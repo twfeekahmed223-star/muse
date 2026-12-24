@@ -13,6 +13,7 @@ import 'chat_screen.dart';
 import 'connect_muse_screen.dart';
 import 'create_group_screen.dart';
 import 'notifications_screen.dart';
+import 'profile_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -134,9 +135,29 @@ class _HomeScreenState extends State<HomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
+        leadingWidth: 54,
+        leading: Padding(
+          padding: const EdgeInsetsDirectional.only(start: 12),
+          child: Center(
+            child: GestureDetector(
+              onTap: () async {
+                final changed = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                );
+                if (changed == true && mounted) setState(() {});
+              },
+              child: MuseAvatar(
+                networkUrl: me?.avatarUrl,
+                fallbackLetter: me?.displayName ?? 'U',
+                radius: 19,
+              ),
+            ),
+          ),
+        ),
         title: const Text(
           'Muse Community',
-          style: TextStyle(color: AppColors.emeraldDark, fontWeight: FontWeight.w800, fontSize: 21),
+          style: TextStyle(color: AppColors.emeraldDark, fontWeight: FontWeight.w800, fontSize: 20),
         ),
         actions: [
           // Admin Users Database button (ONLY visible to Admin!)
@@ -180,7 +201,13 @@ class _HomeScreenState extends State<HomeScreen> {
           PopupMenuButton<String>(
             icon: const Icon(Icons.more_vert_rounded, color: AppColors.textPrimary),
             onSelected: (v) async {
-              if (v == 'admin') {
+              if (v == 'profile') {
+                final changed = await Navigator.push<bool>(
+                  context,
+                  MaterialPageRoute(builder: (_) => const ProfileScreen()),
+                );
+                if (changed == true && mounted) setState(() {});
+              } else if (v == 'admin') {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminUsersScreen()));
               } else if (v == 'logout') {
                 SocketService.instance.disconnect();
@@ -190,6 +217,7 @@ class _HomeScreenState extends State<HomeScreen> {
               }
             },
             itemBuilder: (_) => [
+              const PopupMenuItem(value: 'profile', child: Text('تغيير صورتي واسمي')),
               if (me?.isAdmin == true)
                 const PopupMenuItem(value: 'admin', child: Text('قاعدة بيانات المستخدمين')),
               const PopupMenuItem(value: 'logout', child: Text('تسجيل الخروج')),
@@ -207,7 +235,7 @@ class _HomeScreenState extends State<HomeScreen> {
               children: [
                 _filterChip(0, 'الكل'),
                 const SizedBox(width: 8),
-                _filterChip(1, 'ميوز (${_rooms.where((r) => r.isDm).length})'),
+                _filterChip(1, 'الذكاء الاصطناعي (${_rooms.where((r) => r.isDm).length})'),
                 const SizedBox(width: 8),
                 _filterChip(2, 'الجروبات (${_rooms.where((r) => r.isGroup).length})'),
               ],
@@ -328,7 +356,7 @@ class _HomeScreenState extends State<HomeScreen> {
             heroTag: 'connect_muse',
             onPressed: _openConnectMuse,
             icon: const Icon(Icons.add_link_rounded),
-            label: const Text('ربط ميوز', style: TextStyle(fontWeight: FontWeight.w700)),
+            label: const Text('إضافة AI', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),

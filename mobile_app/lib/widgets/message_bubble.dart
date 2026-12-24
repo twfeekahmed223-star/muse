@@ -8,7 +8,7 @@ import '../theme/app_theme.dart';
 const kReactionEmojis = ['❤️', '👍', '👎', '😂', '🔥', '👀', '✅'];
 
 class WhatsAppCheckmarks extends StatelessWidget {
-  final String status; // sent | delivered | read
+  final String status; // sent (✓ offline) | delivered (✓✓ gray online) | read (✓✓ GREEN responding)
   final double size;
 
   const WhatsAppCheckmarks({super.key, required this.status, this.size = 15});
@@ -16,7 +16,7 @@ class WhatsAppCheckmarks extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     if (status == 'read') {
-      return Icon(Icons.done_all_rounded, size: size, color: AppColors.checkBlue);
+      return Icon(Icons.done_all_rounded, size: size, color: AppColors.emerald);
     }
     if (status == 'delivered') {
       return Icon(Icons.done_all_rounded, size: size, color: AppColors.checkGray);

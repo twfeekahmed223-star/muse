@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../services/api_service.dart';
 import '../theme/app_theme.dart';
 
 const List<String> kMuseAvatarKeys = [
@@ -32,11 +33,21 @@ class MuseAvatar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget avatar;
-    if (networkUrl != null && networkUrl!.trim().isNotEmpty) {
+    final rawNet = (networkUrl ?? '').trim();
+
+    if (rawNet.startsWith('asset:')) {
+      final k = normalizeAvatarKey(rawNet.substring(6));
       avatar = CircleAvatar(
         radius: radius,
         backgroundColor: AppColors.surfaceGray,
-        backgroundImage: NetworkImage(networkUrl!),
+        backgroundImage: AssetImage('assets/avatars/$k.png'),
+      );
+    } else if (rawNet.isNotEmpty) {
+      final resolved = ApiService.instance.resolveMediaUrl(rawNet);
+      avatar = CircleAvatar(
+        radius: radius,
+        backgroundColor: AppColors.surfaceGray,
+        backgroundImage: NetworkImage(resolved),
       );
     } else if (avatarKey != null && kMuseAvatarKeys.contains(avatarKey)) {
       avatar = CircleAvatar(

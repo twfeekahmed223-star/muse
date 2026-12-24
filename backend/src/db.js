@@ -105,6 +105,9 @@ async function initDb() {
       status TEXT DEFAULT 'pending',
       is_simulated INTEGER DEFAULT 0,
       webhook_url TEXT DEFAULT '',
+      ai_api_key TEXT DEFAULT '',
+      ai_base_url TEXT DEFAULT '',
+      ai_model TEXT DEFAULT '',
       last_seen_at TEXT,
       last_seq_ack INTEGER DEFAULT 0,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -204,6 +207,9 @@ async function initDb() {
   await ensureColumn('users', 'role', "TEXT DEFAULT 'user'");
   await ensureColumn('users', 'last_login_at', 'TEXT');
   await ensureColumn('muses', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('muses', 'ai_api_key', "TEXT DEFAULT ''");
+  await ensureColumn('muses', 'ai_base_url', "TEXT DEFAULT ''");
+  await ensureColumn('muses', 'ai_model', "TEXT DEFAULT ''");
   await ensureColumn('rooms', 'avatar_key', "TEXT DEFAULT 'muse_01'");
   await ensureColumn('messages', 'status', "TEXT DEFAULT 'sent'");
 }

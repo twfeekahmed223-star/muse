@@ -34,6 +34,7 @@ const { buildOpenApiSpec } = require('./openapi');
 const { createMcpHandler } = require('./mcp');
 const { getServerRegionStatus } = require('./region');
 const { startSimulatedMuse, stopSimulatedMuse, isSimulatorRunning } = require('./simulator');
+const { callDirectAi } = require('./aiPushEngine');
 
 const PORT = parseInt(process.env.PORT || '4000', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -314,12 +315,24 @@ async function createAndBroadcastMessage({
         })),
       };
 
-      if (bus.getActiveConnectionsCount(muse.id) > 0 || muse.status === 'online') {
+      const isRecentlySeen =
+        muse.last_seen_at && Date.now() - new Date(muse.last_seen_at).getTime() < 90 * 1000;
+      const hasDirectPush = Boolean((muse.ai_api_key && muse.ai_api_key.trim()) || (muse.webhook_url && muse.webhook_url.trim()));
+      const hasLiveSocket = bus.getActiveConnectionsCount(muse.id) > 0;
+
+      if (hasLiveSocket || hasDirectPush || isRecentlySeen) {
         deliveredToActiveMuse = true;
       }
+
       bus.emitToMuse(muse.id, eventPayload);
 
-      if (muse.webhook_url) {
+      // Direct instant server-push to AI API (2-5s response!)
+      if (muse.ai_api_key && muse.ai_api_key.trim()) {
+        callDirectAi(muse, eventPayload, agentActions).catch(() => {});
+      }
+
+      // Direct instant webhook push
+      if (muse.webhook_url && muse.webhook_url.trim()) {
         fetch(muse.webhook_url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'X-Muse-Token': muse.api_token },
@@ -877,6 +890,28 @@ app.get('/api/auth/me', requireUserAuth, (req, res) => {
   res.json({ user: sanitizeUser(req.user) });
 });
 
+app.patch('/api/auth/me', requireUserAuth, async (req, res) => {
+  const { display_name, avatar_key } = req.body || {};
+  if (display_name && String(display_name).trim().length >= 2) {
+    await dbRun('UPDATE users SET display_name = ? WHERE id = ?', [String(display_name).trim(), req.user.id]);
+  }
+  if (avatar_key && /^muse_\d{2}$/.test(String(avatar_key))) {
+    await dbRun('UPDATE users SET avatar_url = ? WHERE id = ?', [`asset:${avatar_key}`, req.user.id]);
+  }
+  const updated = await dbGet('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  res.json({ user: sanitizeUser(updated) });
+});
+
+app.post('/api/auth/me/avatar', requireUserAuth, upload.single('file'), async (req, res) => {
+  if (!req.file) return res.status(400).json({ error: 'اختر صورة أولاً' });
+  const cat = classifyMime(req.file.mimetype, req.file.originalname);
+  if (cat !== 'image') return res.status(400).json({ error: 'يرجى اختيار ملف صورة فقط' });
+  const avatarUrl = `/uploads/${req.file.filename}`;
+  await dbRun('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.id]);
+  const updated = await dbGet('SELECT * FROM users WHERE id = ?', [req.user.id]);
+  res.json({ user: sanitizeUser(updated) });
+});
+
 app.get('/api/users/search', requireUserAuth, async (req, res) => {
   const rawQ = String(req.query.q || '').trim();
   if (rawQ.length < 2) return res.json({ users: [] });
@@ -1010,9 +1045,18 @@ app.get('/api/muses', requireUserAuth, async (req, res) => {
 });
 
 app.post('/api/muses', requireUserAuth, async (req, res) => {
-  const { name, role_prompt = '', avatar_key = 'muse_01', avatar_color = '#00A884' } = req.body || {};
+  const {
+    name,
+    role_prompt = '',
+    avatar_key = 'muse_01',
+    avatar_color = '#00A884',
+    ai_api_key = '',
+    ai_base_url = '',
+    ai_model = '',
+    webhook_url = '',
+  } = req.body || {};
   if (!name || !String(name).trim()) {
-    return res.status(400).json({ error: 'اكتب اسم الميوز أولاً' });
+    return res.status(400).json({ error: 'اكتب اسم الـ AI أولاً' });
   }
 
   const museId = `muse_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
@@ -1020,11 +1064,30 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
   const apiToken = `ms_${crypto.randomBytes(32).toString('hex')}`;
   const now = new Date().toISOString();
   const safeAvatarKey = /^muse_\d{2}$/.test(String(avatar_key)) ? String(avatar_key) : 'muse_01';
+  const hasInstantPush = Boolean(String(ai_api_key).trim() || String(webhook_url).trim());
+  const initialStatus = hasInstantPush ? 'online' : 'pending';
 
   await dbRun(
-    `INSERT INTO muses (id, owner_id, name, handle, role_prompt, avatar_emoji, avatar_key, avatar_color, api_token, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    [museId, req.user.id, String(name).trim(), handle, String(role_prompt).trim(), safeAvatarKey, safeAvatarKey, avatar_color, apiToken, now]
+    `INSERT INTO muses (id, owner_id, name, handle, role_prompt, avatar_emoji, avatar_key, avatar_color, api_token, status, webhook_url, ai_api_key, ai_base_url, ai_model, last_seen_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      museId,
+      req.user.id,
+      String(name).trim(),
+      handle,
+      String(role_prompt).trim(),
+      safeAvatarKey,
+      safeAvatarKey,
+      avatar_color,
+      apiToken,
+      initialStatus,
+      String(webhook_url).trim(),
+      String(ai_api_key).trim(),
+      String(ai_base_url).trim(),
+      String(ai_model).trim(),
+      hasInstantPush ? now : null,
+      now,
+    ]
   );
 
   const roomId = `dm_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
@@ -1032,7 +1095,7 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
   await dbRun(
     `INSERT INTO rooms (id, type, name, description, avatar_emoji, avatar_key, created_by, invite_code, dm_muse_id, created_at, updated_at)
      VALUES (?, 'dm', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [roomId, String(name).trim(), String(role_prompt).trim() || 'غرفة خاصة مع ميوز', safeAvatarKey, safeAvatarKey, req.user.id, inviteCode, museId, now, now]
+    [roomId, String(name).trim(), String(role_prompt).trim() || 'محادثة خاصة', safeAvatarKey, safeAvatarKey, req.user.id, inviteCode, museId, now, now]
   );
 
   await dbRun(
@@ -1049,7 +1112,9 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
     senderType: 'system',
     senderId: 'system',
     senderName: 'النظام',
-    content: `تم إنشاء غرفة ميوز "${String(name).trim()}". أرسل برومبت الربط ثم أدخل التوكن في النافذة الآمنة ليبدأ الاتصال فوراً.`,
+    content: hasInstantPush
+      ? `تم ربط "${String(name).trim()}" بالاتصال الفوري المباشر — جاهز للرد خلال ثوانٍ!`
+      : `تم إنشاء غرفة "${String(name).trim()}". أرسل برومبت الربط ثم أدخل التوكن ليبدأ الاتصال الفوري.`,
   });
 
   const muse = await dbGet('SELECT * FROM muses WHERE id = ?', [museId]);

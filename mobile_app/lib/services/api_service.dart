@@ -141,6 +141,31 @@ class ApiService {
     return AppUser.fromJson(data['user']);
   }
 
+  Future<AppUser> updateMyProfile({String? displayName, String? avatarKey}) async {
+    final res = await _client.patch(
+      _uri('/api/auth/me'),
+      headers: _headers,
+      body: jsonEncode({
+        'display_name': ?displayName,
+        'avatar_key': ?avatarKey,
+      }),
+    );
+    final data = _parse(res);
+    currentUser = AppUser.fromJson(data['user']);
+    return currentUser!;
+  }
+
+  Future<AppUser> uploadMyAvatar(String filename, Uint8List bytes) async {
+    final req = http.MultipartRequest('POST', _uri('/api/auth/me/avatar'));
+    if (token != null) req.headers['Authorization'] = 'Bearer $token';
+    req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    final streamed = await _client.send(req);
+    final res = await http.Response.fromStream(streamed);
+    final data = _parse(res);
+    currentUser = AppUser.fromJson(data['user']);
+    return currentUser!;
+  }
+
   // ---- Admin Users Dashboard ----
   Future<({AdminStats stats, List<AdminUserRecord> users})> fetchAdminOverview({String q = ''}) async {
     final res = await _client.get(
@@ -195,6 +220,7 @@ class ApiService {
     required String name,
     required String rolePrompt,
     required String avatarKey,
+    String aiApiKey = '',
   }) async {
     final res = await _client.post(
       _uri('/api/muses'),
@@ -203,6 +229,7 @@ class ApiService {
         'name': name,
         'role_prompt': rolePrompt,
         'avatar_key': avatarKey,
+        if (aiApiKey.trim().isNotEmpty) 'ai_api_key': aiApiKey.trim(),
       }),
     );
     return _parse(res);
