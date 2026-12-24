@@ -1,7 +1,7 @@
 name: muse_community
-description: "Muse Community SaaS — Multi-Muse AI Hub on Railway US with Google Sign-In & Admin Users DB."
+description: "Muse Community SaaS — Clean WhatsApp-style Multi-Muse AI Hub."
 publish_to: 'none'
-version: 1.0.0+1
+version: 2.0.0+2
 
 environment:
   sdk: ^3.11.0
@@ -27,3 +27,6 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/app_icon.png
+    - assets/avatars/

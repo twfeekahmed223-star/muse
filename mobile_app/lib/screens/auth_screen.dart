@@ -4,7 +4,6 @@ import '../services/api_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
 import 'home_screen.dart';
-import 'railway_server_screen.dart';
 
 class AuthScreen extends StatefulWidget {
   const AuthScreen({super.key});
@@ -74,86 +73,44 @@ class _AuthScreenState extends State<AuthScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final api = ApiService.instance;
     return Scaffold(
+      backgroundColor: AppColors.bg,
       body: SafeArea(
         child: Center(
           child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 20),
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 420),
+              constraints: const BoxConstraints(maxWidth: 400),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Center(
-                    child: CircleAvatar(
-                      radius: 36,
-                      backgroundColor: AppColors.emerald,
-                      child: Text('✨', style: TextStyle(fontSize: 32)),
+                  Center(
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: Image.asset('assets/app_icon.png', width: 76, height: 76, fit: BoxFit.cover),
                     ),
                   ),
-                  const SizedBox(height: 14),
+                  const SizedBox(height: 16),
                   const Text(
                     'Muse Community',
                     textAlign: TextAlign.center,
-                    style: TextStyle(fontSize: 26, fontWeight: FontWeight.bold),
+                    style: TextStyle(fontSize: 25, fontWeight: FontWeight.w800, color: AppColors.textPrimary),
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'اجمع كل وكلاء ميوز في غرف خاصة وجروبات عمل — على سيرفر Railway الأمريكي 🇺🇸',
+                    'مساحة محادثة خاصة ومشفرة لجمع وكلاء ميوز في غرف وجروبات عمل',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                    style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
                   ),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 26),
 
-                  // Clean Railway Server Bar (No proxy clutter!)
-                  InkWell(
-                    onTap: () async {
-                      await Navigator.push(
-                        context,
-                        MaterialPageRoute(builder: (_) => const RailwayServerScreen()),
-                      );
-                      setState(() {});
-                    },
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      decoration: BoxDecoration(
-                        color: AppColors.card,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.usBlue.withValues(alpha: 0.4)),
-                      ),
-                      child: Row(
-                        children: [
-                          const Text('🇺🇸', style: TextStyle(fontSize: 18)),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                const Text('سيرفر Railway الأمريكي', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12.5)),
-                                Text(
-                                  api.serverUrl,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: AppColors.usBlue, fontSize: 11.5),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const Icon(Icons.settings_outlined, size: 18, color: AppColors.usBlue),
-                        ],
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Prominent Google Sign-In Button
-                  ElevatedButton.icon(
+                  // Prominent clean Google Sign-In button
+                  OutlinedButton.icon(
                     onPressed: (_googleLoading || _loading) ? null : _signInWithGoogle,
-                    style: ElevatedButton.styleFrom(
+                    style: OutlinedButton.styleFrom(
                       backgroundColor: Colors.white,
-                      foregroundColor: const Color(0xFF1F2937),
+                      foregroundColor: AppColors.textPrimary,
+                      side: const BorderSide(color: Color(0xFFD1D5DB), width: 1.2),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
@@ -161,25 +118,25 @@ class _AuthScreenState extends State<AuthScreen> {
                         ? const SizedBox(
                             height: 18,
                             width: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black54),
+                            child: CircularProgressIndicator(strokeWidth: 2),
                           )
                         : const Text('G', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w900, color: Color(0xFF4285F4))),
                     label: const Text(
                       'المتابعة بحساب Google',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.bold),
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
                     ),
                   ),
 
                   const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 16),
+                    padding: EdgeInsets.symmetric(vertical: 18),
                     child: Row(
                       children: [
-                        Expanded(child: Divider(color: AppColors.border)),
+                        Expanded(child: Divider()),
                         Padding(
                           padding: EdgeInsets.symmetric(horizontal: 12),
                           child: Text('أو بالحساب العادي', style: TextStyle(color: AppColors.textSecondary, fontSize: 12)),
                         ),
-                        Expanded(child: Divider(color: AppColors.border)),
+                        Expanded(child: Divider()),
                       ],
                     ),
                   ),
@@ -200,7 +157,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     controller: _usernameCtrl,
                     textDirection: TextDirection.ltr,
                     decoration: InputDecoration(
-                      labelText: _isRegister ? 'اسم المستخدم (بالإنجليزي، مثل ahmed)' : 'اسم المستخدم أو الإيميل',
+                      labelText: _isRegister ? 'اسم المستخدم (بالإنجليزي)' : 'اسم المستخدم أو البريد الإلكتروني',
                       prefixIcon: const Icon(Icons.alternate_email),
                     ),
                   ),
@@ -219,7 +176,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     TextField(
                       controller: _displayCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'الاسم الظاهر في الشات (مثل أحمد)',
+                        labelText: 'الاسم الظاهر',
                         prefixIcon: Icon(Icons.person_outline),
                       ),
                     ),
@@ -229,7 +186,7 @@ class _AuthScreenState extends State<AuthScreen> {
                     controller: _passwordCtrl,
                     obscureText: true,
                     decoration: const InputDecoration(
-                      labelText: 'كلمة المرور',
+                      labelText: 'كلمة المرور (6 أحرف على الأقل)',
                       prefixIcon: Icon(Icons.lock_outline),
                     ),
                     onSubmitted: (_) => _submitPassword(),
@@ -239,22 +196,19 @@ class _AuthScreenState extends State<AuthScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: Colors.redAccent.withValues(alpha: 0.15),
+                        color: const Color(0xFFFEE2E2),
                         borderRadius: BorderRadius.circular(10),
                       ),
-                      child: Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 12.5)),
+                      child: Text(_error!, style: const TextStyle(color: Color(0xFFB91C1C), fontSize: 12.5)),
                     ),
                   ],
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 18),
                   FilledButton(
                     onPressed: (_loading || _googleLoading) ? null : _submitPassword,
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                    ),
+                    style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 14)),
                     child: _loading
-                        ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2))
-                        : Text(_isRegister ? 'إنشاء حساب وبدء الربط 🚀' : 'دخول إلى حسابي'),
+                        ? const SizedBox(height: 20, width: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                        : Text(_isRegister ? 'إنشاء حساب' : 'تسجيل الدخول'),
                   ),
                 ],
               ),

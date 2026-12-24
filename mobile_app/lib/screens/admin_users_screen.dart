@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/muse_avatar.dart';
 
 class AdminUsersScreen extends StatefulWidget {
   const AdminUsersScreen({super.key});
@@ -44,9 +45,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
         });
       }
     } catch (e) {
-      if (mounted) {
-        setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
-      }
+      if (mounted) setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _loading = false);
     }
@@ -59,7 +58,7 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       await _load();
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('تم تحديث صلاحية ${rec.user.displayName} إلى ${nextRole == 'admin' ? 'أدمن 👑' : 'مستخدم'}')),
+        SnackBar(content: Text('تم تحديث صلاحية ${rec.user.displayName}')),
       );
     } catch (e) {
       if (mounted) {
@@ -72,13 +71,12 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     final confirm = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
-        backgroundColor: AppColors.appBar,
         title: const Text('تأكيد حذف المستخدم'),
-        content: Text('هل تريد حذف حساب "${rec.user.displayName}" وجميع الميوز المرتبطة به من قاعدة البيانات؟'),
+        content: Text('هل تريد حذف حساب "${rec.user.displayName}" نهائياً من قاعدة البيانات؟'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(context, false), child: const Text('إلغاء')),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: Colors.redAccent),
+            style: FilledButton.styleFrom(backgroundColor: AppColors.badgeRed),
             onPressed: () => Navigator.pop(context, true),
             child: const Text('حذف'),
           ),
@@ -102,8 +100,9 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
     final s = _stats;
 
     return Scaffold(
+      backgroundColor: AppColors.surfaceGray,
       appBar: AppBar(
-        title: const Text('👥 قاعدة بيانات المستخدمين'),
+        title: const Text('قاعدة بيانات المستخدمين'),
         actions: [
           IconButton(icon: const Icon(Icons.refresh_rounded), onPressed: _load),
         ],
@@ -111,33 +110,28 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       body: Column(
         children: [
           if (s != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(12, 12, 12, 6),
+            Container(
+              color: Colors.white,
+              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
               child: Column(
                 children: [
                   Row(
                     children: [
-                      _statBox('المستخدمين', '${s.totalUsers}', Icons.people_rounded, AppColors.emerald),
+                      _statBox('المستخدمين', '${s.totalUsers}', Icons.people_outline, AppColors.emeraldDark),
                       const SizedBox(width: 8),
-                      _statBox('الميوز', '${s.onlineMuses}/${s.totalMuses}', Icons.auto_awesome, AppColors.museViolet),
+                      _statBox('الميوز', '${s.onlineMuses}/${s.totalMuses}', Icons.auto_awesome_outlined, AppColors.badgeBlue),
                       const SizedBox(width: 8),
-                      _statBox('الجروبات', '${s.totalGroups}', Icons.groups_rounded, AppColors.usBlue),
+                      _statBox('الجروبات', '${s.totalGroups}', Icons.groups_outlined, AppColors.badgeAmber),
                       const SizedBox(width: 8),
-                      _statBox('الرسائل', '${s.totalMessages}', Icons.chat_rounded, AppColors.warning),
+                      _statBox('الرسائل', '${s.totalMessages}', Icons.chat_bubble_outline, AppColors.textPrimary),
                     ],
                   ),
                   const SizedBox(height: 8),
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: AppColors.card,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: AppColors.border),
-                    ),
+                  Align(
+                    alignment: AlignmentDirectional.centerStart,
                     child: Text(
-                      '🗄️ محرك قاعدة البيانات: ${s.databaseEngine}',
-                      style: const TextStyle(fontSize: 12, color: AppColors.usBlue),
+                      'قاعدة البيانات: ${s.databaseEngine}',
+                      style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
                     ),
                   ),
                 ],
@@ -145,17 +139,14 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
             ),
 
           Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.all(12),
             child: TextField(
               controller: _searchCtrl,
               decoration: InputDecoration(
-                hintText: 'ابحث بالاسم أو الإيميل أو @username...',
+                fillColor: Colors.white,
+                hintText: 'بحث بالاسم أو الإيميل أو @username...',
                 prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: IconButton(
-                  icon: const Icon(Icons.arrow_forward_rounded),
-                  onPressed: _load,
-                ),
-                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                suffixIcon: IconButton(icon: const Icon(Icons.arrow_forward_rounded), onPressed: _load),
               ),
               onSubmitted: (_) => _load(),
             ),
@@ -165,126 +156,97 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
                 : _error != null
-                    ? Center(child: Padding(padding: const EdgeInsets.all(20), child: Text(_error!, style: const TextStyle(color: Colors.redAccent))))
-                    : _users.isEmpty
-                        ? const Center(child: Text('لا يوجد مستخدمين مطابقين', style: TextStyle(color: AppColors.textSecondary)))
-                        : RefreshIndicator(
-                            onRefresh: _load,
-                            child: ListView.builder(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                              itemCount: _users.length,
-                              itemBuilder: (_, i) {
-                                final rec = _users[i];
-                                final u = rec.user;
-                                final isSelf = u.id == me?.id;
-                                return Card(
-                                  margin: const EdgeInsets.only(bottom: 10),
-                                  child: ExpansionTile(
-                                    tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                                    leading: CircleAvatar(
-                                      backgroundColor: u.isAdmin ? AppColors.warning : AppColors.emerald,
-                                      backgroundImage: u.avatarUrl.isNotEmpty ? NetworkImage(u.avatarUrl) : null,
-                                      child: u.avatarUrl.isEmpty
-                                          ? Text(u.displayName.characters.first.toUpperCase(),
-                                              style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold))
-                                          : null,
+                    ? Center(child: Text(_error!, style: const TextStyle(color: AppColors.badgeRed)))
+                    : RefreshIndicator(
+                        onRefresh: _load,
+                        child: ListView.builder(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
+                          itemCount: _users.length,
+                          itemBuilder: (_, i) {
+                            final rec = _users[i];
+                            final u = rec.user;
+                            final isSelf = u.id == me?.id;
+                            return Card(
+                              color: Colors.white,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              child: ExpansionTile(
+                                tilePadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                                leading: MuseAvatar(
+                                  networkUrl: u.avatarUrl,
+                                  fallbackLetter: u.displayName,
+                                  radius: 22,
+                                ),
+                                title: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        '${u.displayName}${isSelf ? ' (أنت)' : ''}',
+                                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14.5),
+                                      ),
                                     ),
-                                    title: Row(
-                                      children: [
-                                        Expanded(
-                                          child: Text(
-                                            '${u.displayName}${isSelf ? ' (أنت)' : ''}',
-                                            style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5),
-                                          ),
+                                    if (u.isAdmin)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        decoration: BoxDecoration(
+                                          color: const Color(0xFFFEF3C7),
+                                          borderRadius: BorderRadius.circular(8),
                                         ),
-                                        if (u.isAdmin)
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: AppColors.warning.withValues(alpha: 0.2),
-                                              borderRadius: BorderRadius.circular(8),
-                                            ),
-                                            child: const Text('👑 أدمن', style: TextStyle(fontSize: 10.5, color: AppColors.warning)),
-                                          ),
-                                      ],
-                                    ),
-                                    subtitle: Column(
+                                        child: const Text('أدمن', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: AppColors.badgeAmber)),
+                                      ),
+                                  ],
+                                ),
+                                subtitle: Text(
+                                  '${u.email.isNotEmpty ? '${u.email} • ' : ''}@${u.username} • ${rec.museCount} ميوز',
+                                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
+                                ),
+                                children: [
+                                  Padding(
+                                    padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                                    child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Text(
-                                          u.email.isNotEmpty ? '${u.email} • @${u.username}' : '@${u.username}',
-                                          style: const TextStyle(fontSize: 12, color: AppColors.textSecondary),
-                                        ),
-                                        const SizedBox(height: 3),
-                                        Wrap(
-                                          spacing: 8,
-                                          children: [
-                                            Text(
-                                              u.isGoogleUser ? '🔵 Google' : '🔑 Password',
-                                              style: const TextStyle(fontSize: 11.5, color: AppColors.usBlue),
-                                            ),
-                                            Text('✨ ${rec.museCount} ميوز', style: const TextStyle(fontSize: 11.5)),
-                                            Text('👥 ${rec.groupCount} جروب', style: const TextStyle(fontSize: 11.5)),
-                                          ],
-                                        ),
+                                        const Divider(),
+                                        Text('طريقة الدخول: ${u.isGoogleUser ? 'Google' : 'كلمة مرور'}', style: const TextStyle(fontSize: 12.5)),
+                                        if (rec.muses.isNotEmpty) ...[
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 6,
+                                            children: rec.muses
+                                                .map((m) => Chip(
+                                                      avatar: MuseAvatar(avatarKey: m['avatar_key'] ?? 'muse_01', radius: 11),
+                                                      label: Text('${m['name']}'),
+                                                    ))
+                                                .toList(),
+                                          ),
+                                        ],
+                                        if (!isSelf) ...[
+                                          const SizedBox(height: 10),
+                                          Row(
+                                            children: [
+                                              OutlinedButton.icon(
+                                                onPressed: () => _toggleRole(rec),
+                                                icon: Icon(u.isAdmin ? Icons.person_outline : Icons.admin_panel_settings_outlined, size: 16),
+                                                label: Text(u.isAdmin ? 'إزالة الأدمن' : 'ترقية لأدمن'),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              TextButton.icon(
+                                                onPressed: () => _deleteUser(rec),
+                                                icon: const Icon(Icons.delete_outline, color: AppColors.badgeRed, size: 16),
+                                                label: const Text('حذف', style: TextStyle(color: AppColors.badgeRed)),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
                                       ],
                                     ),
-                                    children: [
-                                      Padding(
-                                        padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            const Divider(),
-                                            Text('المعرف (ID): ${u.id}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                                            if (u.createdAt.isNotEmpty)
-                                              Text('تاريخ التسجيل: ${u.createdAt.split('.').first.replaceFirst('T', ' ')}',
-                                                  style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                                            if (rec.muses.isNotEmpty) ...[
-                                              const SizedBox(height: 8),
-                                              const Text('الميوز المرتبطة بهذا الحساب:', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 12.5)),
-                                              const SizedBox(height: 4),
-                                              Wrap(
-                                                spacing: 6,
-                                                runSpacing: 6,
-                                                children: rec.muses
-                                                    .map((m) => Chip(
-                                                          visualDensity: VisualDensity.compact,
-                                                          label: Text(
-                                                            '${m['avatar_emoji'] ?? '✨'} ${m['name']} (${m['status'] == 'online' ? '🟢' : '⚪'})',
-                                                            style: const TextStyle(fontSize: 11.5),
-                                                          ),
-                                                        ))
-                                                    .toList(),
-                                              ),
-                                            ],
-                                            if (!isSelf) ...[
-                                              const SizedBox(height: 10),
-                                              Row(
-                                                children: [
-                                                  OutlinedButton.icon(
-                                                    onPressed: () => _toggleRole(rec),
-                                                    icon: Icon(u.isAdmin ? Icons.person_outline : Icons.admin_panel_settings_outlined, size: 16),
-                                                    label: Text(u.isAdmin ? 'إزالة الأدمن' : 'ترقية لأدمن'),
-                                                  ),
-                                                  const SizedBox(width: 8),
-                                                  TextButton.icon(
-                                                    onPressed: () => _deleteUser(rec),
-                                                    icon: const Icon(Icons.delete_outline, color: Colors.redAccent, size: 16),
-                                                    label: const Text('حذف', style: TextStyle(color: Colors.redAccent)),
-                                                  ),
-                                                ],
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                      ),
-                                    ],
                                   ),
-                                );
-                              },
-                            ),
-                          ),
+                                ],
+                              ),
+                            );
+                          },
+                        ),
+                      ),
           ),
         ],
       ),
@@ -296,16 +258,15 @@ class _AdminUsersScreenState extends State<AdminUsersScreen> {
       child: Container(
         padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 6),
         decoration: BoxDecoration(
-          color: AppColors.card,
+          color: AppColors.surfaceGray,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.35)),
         ),
         child: Column(
           children: [
             Icon(icon, color: color, size: 18),
             const SizedBox(height: 4),
-            Text(value, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            Text(label, style: const TextStyle(fontSize: 10.5, color: AppColors.textSecondary)),
+            Text(value, style: const TextStyle(fontWeight: FontWeight.w800, fontSize: 15)),
+            Text(label, style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
           ],
         ),
       ),

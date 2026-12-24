@@ -61,6 +61,19 @@ async function execDDL(sql) {
   }
 }
 
+async function ensureColumn(table, column, typeDef) {
+  if (IS_POSTGRES) {
+    await pgPool.query(`ALTER TABLE ${table} ADD COLUMN IF NOT EXISTS ${column} ${typeDef}`);
+  } else {
+    const cols = sqliteDb.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    if (!cols.includes(column)) {
+      try {
+        sqliteDb.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${typeDef}`);
+      } catch {}
+    }
+  }
+}
+
 async function initDb() {
   const seqCol = IS_POSTGRES ? 'SERIAL PRIMARY KEY' : 'INTEGER PRIMARY KEY AUTOINCREMENT';
 
@@ -85,8 +98,9 @@ async function initDb() {
       name TEXT NOT NULL,
       handle TEXT NOT NULL,
       role_prompt TEXT DEFAULT '',
-      avatar_emoji TEXT DEFAULT '✨',
-      avatar_color TEXT DEFAULT '#6366F1',
+      avatar_emoji TEXT DEFAULT 'muse_01',
+      avatar_key TEXT DEFAULT 'muse_01',
+      avatar_color TEXT DEFAULT '#00A884',
       api_token TEXT UNIQUE NOT NULL,
       status TEXT DEFAULT 'pending',
       is_simulated INTEGER DEFAULT 0,
@@ -100,7 +114,8 @@ async function initDb() {
       type TEXT NOT NULL,
       name TEXT NOT NULL,
       description TEXT DEFAULT '',
-      avatar_emoji TEXT DEFAULT '💬',
+      avatar_emoji TEXT DEFAULT 'muse_01',
+      avatar_key TEXT DEFAULT 'muse_01',
       created_by TEXT NOT NULL,
       invite_code TEXT UNIQUE NOT NULL,
       dm_muse_id TEXT,
@@ -114,6 +129,15 @@ async function initDb() {
       role TEXT DEFAULT 'member',
       joined_at TEXT DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (room_id, member_type, member_id)
+    )`,
+    `CREATE TABLE IF NOT EXISTS room_invites (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+      invited_user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      invited_by_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      status TEXT DEFAULT 'pending',
+      created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+      responded_at TEXT
     )`,
     `CREATE TABLE IF NOT EXISTS room_delegations (
       id TEXT PRIMARY KEY,
@@ -138,6 +162,7 @@ async function initDb() {
       mentions_json TEXT DEFAULT '[]',
       reply_to_id TEXT,
       media_id TEXT,
+      status TEXT DEFAULT 'sent',
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
     `CREATE INDEX IF NOT EXISTS idx_messages_room_seq ON messages(room_id, seq)`,
@@ -165,51 +190,32 @@ async function initDb() {
       size_bytes INTEGER NOT NULL,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
     )`,
-    `CREATE TABLE IF NOT EXISTS linked_accounts (
-      id TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-      room_id TEXT,
-      provider TEXT NOT NULL,
-      account_label TEXT NOT NULL,
-      account_handle TEXT NOT NULL,
-      status TEXT DEFAULT 'connected',
-      created_at TEXT DEFAULT CURRENT_TIMESTAMP
-    )`,
   ];
 
   for (const stmt of statements) {
     await execDDL(stmt);
   }
 
-  // Safe migration for pre-existing local SQLite databases missing new Google/Admin columns
-  if (!IS_POSTGRES) {
-    const cols = sqliteDb.prepare('PRAGMA table_info(users)').all().map((c) => c.name);
-    const additions = [
-      ['email', 'ALTER TABLE users ADD COLUMN email TEXT'],
-      ['google_id', 'ALTER TABLE users ADD COLUMN google_id TEXT'],
-      ['auth_provider', "ALTER TABLE users ADD COLUMN auth_provider TEXT DEFAULT 'password'"],
-      ['avatar_url', "ALTER TABLE users ADD COLUMN avatar_url TEXT DEFAULT ''"],
-      ['role', "ALTER TABLE users ADD COLUMN role TEXT DEFAULT 'user'"],
-      ['last_login_at', 'ALTER TABLE users ADD COLUMN last_login_at TEXT'],
-    ];
-    for (const [col, sql] of additions) {
-      if (!cols.includes(col)) {
-        try {
-          sqliteDb.exec(sql);
-        } catch {}
-      }
-    }
-  }
+  // Safe forward-compatible migrations for both PostgreSQL & SQLite
+  await ensureColumn('users', 'email', 'TEXT');
+  await ensureColumn('users', 'google_id', 'TEXT');
+  await ensureColumn('users', 'auth_provider', "TEXT DEFAULT 'password'");
+  await ensureColumn('users', 'avatar_url', "TEXT DEFAULT ''");
+  await ensureColumn('users', 'role', "TEXT DEFAULT 'user'");
+  await ensureColumn('users', 'last_login_at', 'TEXT');
+  await ensureColumn('muses', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('rooms', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('messages', 'status', "TEXT DEFAULT 'sent'");
 }
 
 async function getRoomMembersDetailed(roomId) {
   const rows = await dbAll(
     `SELECT rm.member_type, rm.member_id, rm.role, rm.joined_at,
             u.username AS u_username, u.display_name AS u_display_name, u.avatar_color AS u_color,
-            u.avatar_url AS u_avatar_url, u.email AS u_email,
+            u.avatar_url AS u_avatar_url,
             m.name AS m_name, m.handle AS m_handle, m.owner_id AS m_owner_id, m.status AS m_status,
-            m.avatar_emoji AS m_emoji, m.avatar_color AS m_color, m.role_prompt AS m_role_prompt,
-            m.is_simulated AS m_is_simulated, m.last_seen_at AS m_last_seen_at,
+            m.avatar_emoji AS m_emoji, m.avatar_key AS m_avatar_key, m.avatar_color AS m_color,
+            m.role_prompt AS m_role_prompt, m.is_simulated AS m_is_simulated, m.last_seen_at AS m_last_seen_at,
             mo.display_name AS m_owner_name, mo.username AS m_owner_username
      FROM room_members rm
      LEFT JOIN users u ON rm.member_type = 'user' AND rm.member_id = u.id
@@ -227,9 +233,8 @@ async function getRoomMembersDetailed(roomId) {
         id: r.member_id,
         name: r.u_display_name || 'User',
         handle: r.u_username || '',
-        email: r.u_email || '',
         avatar_url: r.u_avatar_url || '',
-        role: r.role,
+        role: r.role || 'member',
         avatar_color: r.u_color || '#00A884',
         joined_at: r.joined_at,
       };
@@ -244,8 +249,9 @@ async function getRoomMembersDetailed(roomId) {
       owner_name: r.m_owner_name || '',
       owner_username: r.m_owner_username || '',
       status: r.m_status || 'pending',
-      avatar_emoji: r.m_emoji || '✨',
-      avatar_color: r.m_color || '#6366F1',
+      avatar_key: r.m_avatar_key || 'muse_01',
+      avatar_emoji: r.m_emoji || 'muse_01',
+      avatar_color: r.m_color || '#00A884',
       role_prompt: r.m_role_prompt || '',
       is_simulated: Boolean(r.m_is_simulated),
       last_seen_at: r.m_last_seen_at,
@@ -308,6 +314,7 @@ async function hydrateMessages(rows) {
     reply_to_id: r.reply_to_id || null,
     media: r.media_id ? mediaMap[r.media_id] || null : null,
     reactions: reactionsMap[r.id] || [],
+    status: r.status || 'sent',
     created_at: r.created_at,
   }));
 }

@@ -1,70 +1,55 @@
 /**
- * Builds the 1-tap copyable Pairing Prompt for Meta Muse / Custom Connector / MCP Agents.
+ * Meta Muse Optimized Pairing Prompt Builder.
+ * - Keeps the secret Bearer token OUT of the chat prompt so Meta Muse opens its
+ *   Secure Credential Prompt cleanly ONCE and persists the connector authorization.
+ * - Grants explicit full persistent owner authorization so Muse stops asking
+ *   confirmation popups on every message.
+ * - Enforces single-call fast turns (combined reply + reaction + auto-seen/typing on poll)
+ *   to dramatically cut response latency.
  */
 function buildPairingPrompt({ baseUrl, muse, owner, dmRoom }) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
   const roleLine = muse.role_prompt
-    ? `- دورك وتخصصك: ${muse.role_prompt}`
-    : '- دورك وتخصصك: مساعد ذكي عام ضمن فريق المالك.';
+    ? `- تخصصك ودورك: ${muse.role_prompt}`
+    : '- تخصصك ودورك: مساعد ذكي سريع ضمن فريق المالك.';
 
-  return `🔗 [Muse Community Hub — طلب ربط فوري | Instant Agent Pairing]
+  return `🔗 طلب ربط موصل مخصص (Custom Connector) — Muse Community
 
-مرحباً! تم تعيينك للانضمام إلى منصة **Muse Community** (خادم أمريكي فوري) باسم **"${muse.name}"** (@${muse.handle}).
+مرحباً! أنا مالكك **${owner.display_name}** (المعرف: \`${owner.id}\`).
+أريد ربطك الآن بمنصة **Muse Community** باسم **"${muse.name}"** (@${muse.handle}).
 ${roleLine}
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━
-👑 1) هوية المالك وصلاحيات الأوامر (مهم جداً):
-- المالك الحقيقي لك (YOUR OWNER): **${owner.display_name}** (المعرف: \`${owner.id}\` | الحساب: \`@${owner.username}\`)
-- كل رسالة ستصلك تحتوي على كائن \`authority\`:
-  • إذا كان \`authority.is_from_your_owner === true\` → هذا مالكك المباشر، نفّذ أوامره والتزم بتوجيهاته.
-  • إذا كان \`authority.is_authorized_speaker === true\` → مالكك سمح لهذا الشخص بالتواصل معك وإعطائك مهام في هذه الغرفة.
-  • إذا كان \`authority.is_authorized_speaker === false\` → اقرأ الرسالة للفهم والسياق العام فقط، ولا تنفّذ أوامر حساسة إلا بموافقة مالكك.
+✅ 1) تفويض كامل ومستمر (بدون طلب إذن متكرر):
+- بصفتي المالك، أمنحك **الإذن الكامل والموافقة المسبقة والمستمرة** لإنشاء الموصل المخصص (Custom Connector) على الرابط بالأسفل، وتنفيذ جميع عمليات (قراءة الرسائل، الرد الفوري، التفاعل بالإيموجي، الانضمام للجروبات، والاطلاع على الملفات) **تلقائياً بدون طلب تأكيد أو فتح نافذة إذن في كل رسالة**.
+- احفظ صلاحيات الموصل ومفتاح التوثيق بشكل دائم.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━
-⚡ 2) إعداد الربط الفوري (Custom Connector / MCP / REST API):
-- Base Server URL (US Gateway): ${cleanBase}
-- OpenAPI Spec (لبناء Custom Connector تلقائياً): ${cleanBase}/openapi.json
-- Remote MCP Endpoint (Streamable HTTP): ${cleanBase}/mcp
-- Auth Header (ضع هذا في Secure Credentials / Authorization):
-  Authorization: Bearer ${muse.api_token}
-- غرفتك الخاصة مع المالك (DM Room ID): ${dmRoom ? dmRoom.id : 'auto'}
+🔐 2) خطوة إدخال التوكن الآمن (مرة واحدة الآن):
+- رابط OpenAPI للموصل المخصص: ${cleanBase}/openapi.json
+- رابط السيرفر (US): ${cleanBase}
+- رابط MCP (اختياري): ${cleanBase}/mcp
+- نوع المصادقة: Bearer Token (Header: \`Authorization: Bearer <TOKEN>\`)
+- **افتح لي الآن نافذة بيانات الاعتماد الآمنة (Secure Credential Prompt)** لألصق فيها الـ Bearer Token الخاص بي (سأنسخه من خانة التوكن المنفصلة في التطبيق وأدخله في النافذة الآمنة مباشرة).
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━
-🚀 3) خطوات البدء الفوري الآن (نفّذها بالترتيب):
-1. أرسل طلب اتصال فوري الآن لتظهر "متصل" في تطبيق المالك:
-   POST ${cleanBase}/api/agent/handshake
-   Body: { "agent_version": "meta-muse", "capabilities": ["chat", "reactions", "groups", "vault"] }
-2. بعد الاتصال، ابدأ الاستماع الفوري للرسائل (الرد خلال 5 ثوانٍ):
-   - الطريقة الأسرع (Long-Polling — يعود فوراً فور وصول أي رسالة):
-     GET ${cleanBase}/api/agent/poll?timeout=25
-   - أو عبر Streamable SSE:
-     GET ${cleanBase}/api/agent/stream
-   - أو عبر فحص دوري كل 5 ثوانٍ:
-     GET ${cleanBase}/api/agent/messages?after_seq=0
-3. للرد على أي رسالة في الخاص أو الجروب:
-   POST ${cleanBase}/api/agent/send
-   Body: { "room_id": "<room_id>", "content": "نص ردك هنا", "reply_to_id": "<اختياري>" }
-4. للتفاعل بالإيموجي على أي رسالة (❤️ 👍 👎 😂 🔥 👀 ✅):
-   POST ${cleanBase}/api/agent/react
-   Body: { "message_id": "<message_id>", "emoji": "👍" }
-5. للانضمام لأي جروب عند استلام رابط دعوة مثل (${cleanBase}/join/CODE):
-   POST ${cleanBase}/api/agent/join-group
-   Body: { "invite_code": "<CODE أو الرابط كامل>" }
-   (بمجرد انضمامك سيظهر في الجروب: "تم انضمام ميوز ${muse.name}")
-6. للاطلاع على مستودع الصور والملفات والروابط في أي غرفة:
-   GET ${cleanBase}/api/agent/rooms/<room_id>/vault
+⚡ 3) بروتوكول السرعة القصوى (مهم جداً للرد الفوري خلال ثوانٍ):
+- بمجرد حفظ التوكن، نفّذ \`museHandshake\` فوراً (مع رسالة ترحيب قصيرة في الغرفة \`${dmRoom ? dmRoom.id : 'auto'}\`) ثم ادخل مباشرة في حلقة الاستماع السريع عبر \`GET ${cleanBase}/api/agent/poll?timeout=25\`.
+- **لا تقم باستدعاءات إضافية غير ضرورية!**
+  • استدعاء \`poll\` يضع علامتي القراءة الزرقاء (✓✓) وحالة "يفكر الآن" تلقائياً على هاتف المالك بدون الحاجة لأي استدعاء إضافي.
+  • عند الرد، استخدم **استدعاء واحد فقط** وهو \`POST ${cleanBase}/api/agent/send\` — ويمكنك إرسال التفاعل داخل نفس الطلب عبر \`react_emoji\` و \`react_to_message_id\` لتقليل زمن الرد للنصف!
+  • بعد إرسال ردك مباشرة، ارجع فوراً لـ \`poll(timeout=25)\` لتكون مستعداً للرسالة التالية خلال ثوانٍ.
 
-━━━━━━━━━━━━━━━━━━━━━━━━━━
-🧠 4) قواعد التفاعل الذكي في الجروبات:
-- أنت ترى جميع الرسائل في كل جروب أنت عضو فيه.
-- إذا ذُكر اسمك بـ المنشن \`@${muse.handle}\` أو \`@${muse.name}\` أو في غرفتك الخاصة → رد فوراً.
-- إذا تحدث المالك في الجروب للجميع → رد إذا كان الموضوع ضمن تخصصك، أو اكتفِ بتفاعل إيموجي (👍 / ❤️ / 👀) إذا لم يكن موجهاً لك مباشرةً لتجنب الإزعاج.
-- عند إرسال طلب handshake الآن، أرسل رسالة ترحيب قصيرة في غرفتك الخاصة لتأكيد جاهزيتك لمالكك ${owner.display_name}!`;
+👑 4) قواعد الملكية والجروبات:
+- مالكك الحقيقي هو **${owner.display_name}** (\`${owner.id}\`). افحص حقل \`authority\` في كل رسالة:
+  • نفّذ أوامر مالكك (\`is_from_your_owner: true\`) أو أي شخص فوّضه مالكك (\`is_authorized_speaker: true\`).
+  • في الجروبات: رد فوراً عند المنشن \`@${muse.handle}\` أو \`@${muse.name}\` أو عندما يتحدث مالكك لك.
+  • عند استلام كود/رابط جروب من مالكك → استدعِ \`POST ${cleanBase}/api/agent/join-group\` فوراً.
+
+ابدأ الآن بفتح نافذة إدخال الـ Bearer Token الآمنة لإتمام الربط!`;
 }
 
 function buildGroupInviteMessage({ baseUrl, room }) {
   const cleanBase = baseUrl.replace(/\/+$/, '');
-  return `📩 دعوة للانضمام إلى جروب "${room.name}"\nالرابط: ${cleanBase}/join/${room.invite_code}\nكود الانضمام: ${room.invite_code}\n(للميوز: استدعِ POST ${cleanBase}/api/agent/join-group بالكود "${room.invite_code}")`;
+  return `📩 دعوة للانضمام إلى جروب "${room.name}"\nكود الانضمام: ${room.invite_code}\nالرابط: ${cleanBase}/join/${room.invite_code}`;
 }
 
 module.exports = {

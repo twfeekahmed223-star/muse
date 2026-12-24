@@ -7,10 +7,28 @@ import '../theme/app_theme.dart';
 
 const kReactionEmojis = ['❤️', '👍', '👎', '😂', '🔥', '👀', '✅'];
 
+class WhatsAppCheckmarks extends StatelessWidget {
+  final String status; // sent | delivered | read
+  final double size;
+
+  const WhatsAppCheckmarks({super.key, required this.status, this.size = 15});
+
+  @override
+  Widget build(BuildContext context) {
+    if (status == 'read') {
+      return Icon(Icons.done_all_rounded, size: size, color: AppColors.checkBlue);
+    }
+    if (status == 'delivered') {
+      return Icon(Icons.done_all_rounded, size: size, color: AppColors.checkGray);
+    }
+    return Icon(Icons.done_rounded, size: size, color: AppColors.checkGray);
+  }
+}
+
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool isMe;
-  final String? ownerId;
+  final bool isGroup;
   final void Function(String emoji) onReact;
   final VoidCallback onReply;
 
@@ -18,7 +36,7 @@ class MessageBubble extends StatelessWidget {
     super.key,
     required this.message,
     required this.isMe,
-    this.ownerId,
+    this.isGroup = false,
     required this.onReact,
     required this.onReply,
   });
@@ -27,19 +45,21 @@ class MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     if (message.senderType == 'system') {
       return Padding(
-        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 20),
+        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 24),
         child: Center(
           child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
             decoration: BoxDecoration(
-              color: const Color(0xFF182229),
-              borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: AppColors.border),
+              color: Colors.white.withValues(alpha: 0.92),
+              borderRadius: BorderRadius.circular(10),
+              boxShadow: [
+                BoxShadow(color: Colors.black.withValues(alpha: 0.04), blurRadius: 3, offset: const Offset(0, 1)),
+              ],
             ),
             child: Text(
               message.content,
               textAlign: TextAlign.center,
-              style: const TextStyle(color: Color(0xFF94A3B8), fontSize: 12.5),
+              style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
             ),
           ),
         ),
@@ -47,22 +67,15 @@ class MessageBubble extends StatelessWidget {
     }
 
     final isMuse = message.senderType == 'muse';
-    final isOwnerSender = ownerId != null && message.senderType == 'user' && message.senderId == ownerId;
+    final bubbleColor = isMe ? AppColors.outgoingBubble : AppColors.incomingBubble;
 
-    final bubbleColor = isMe
-        ? AppColors.emeraldDark
-        : isMuse
-            ? AppColors.museBubble
-            : AppColors.otherBubble;
-
-    // Group reactions by emoji
     final Map<String, List<MessageReaction>> grouped = {};
     for (final r in message.reactions) {
       grouped.putIfAbsent(r.emoji, () => []).add(r);
     }
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
       child: Column(
         crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
@@ -71,70 +84,72 @@ class MessageBubble extends StatelessWidget {
             onDoubleTap: () => onReact('❤️'),
             child: Container(
               constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              padding: const EdgeInsets.fromLTRB(11, 7, 11, 6),
               decoration: BoxDecoration(
                 color: bubbleColor,
                 borderRadius: BorderRadius.only(
                   topLeft: const Radius.circular(14),
                   topRight: const Radius.circular(14),
-                  bottomLeft: Radius.circular(isMe ? 14 : 4),
-                  bottomRight: Radius.circular(isMe ? 4 : 14),
+                  bottomLeft: Radius.circular(isMe ? 14 : 3),
+                  bottomRight: Radius.circular(isMe ? 3 : 14),
                 ),
-                border: isMuse
-                    ? Border.all(color: AppColors.museViolet.withValues(alpha: 0.45), width: 1)
-                    : null,
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.05),
+                    blurRadius: 3,
+                    offset: const Offset(0, 1),
+                  ),
+                ],
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  if (!isMe)
+                  if (!isMe && isGroup)
                     Padding(
-                      padding: const EdgeInsets.only(bottom: 4),
+                      padding: const EdgeInsets.only(bottom: 3),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
                           Text(
                             message.senderName,
                             style: TextStyle(
-                              fontWeight: FontWeight.bold,
+                              fontWeight: FontWeight.w700,
                               fontSize: 12.5,
-                              color: isMuse ? const Color(0xFFA78BFA) : AppColors.usBlue,
+                              color: isMuse ? AppColors.emeraldDark : AppColors.badgeBlue,
                             ),
                           ),
-                          const SizedBox(width: 6),
-                          if (isMuse)
+                          if (isMuse) ...[
+                            const SizedBox(width: 5),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                               decoration: BoxDecoration(
-                                color: AppColors.museViolet.withValues(alpha: 0.2),
-                                borderRadius: BorderRadius.circular(8),
+                                color: AppColors.emerald.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(6),
                               ),
                               child: const Text(
-                                '✨ ميوز AI',
-                                style: TextStyle(fontSize: 10, color: Color(0xFFC4B5FD)),
+                                'AI',
+                                style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: AppColors.emeraldDark),
                               ),
-                            )
-                          else if (isOwnerSender)
-                            const Text('👑 المالك', style: TextStyle(fontSize: 10, color: AppColors.warning)),
+                            ),
+                          ],
                         ],
                       ),
                     ),
                   if (message.media != null) _buildMediaPreview(context, message.media!),
                   _buildHighlightedText(message.content),
-                  const SizedBox(height: 4),
+                  const SizedBox(height: 3),
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.end,
                     children: [
                       Text(
                         _formatTime(message.createdAt),
-                        style: const TextStyle(fontSize: 10.5, color: Color(0xFFB0BEC5)),
+                        style: const TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
                       ),
-                      const SizedBox(width: 6),
-                      InkWell(
-                        onTap: () => _showReactionSheet(context),
-                        child: const Icon(Icons.add_reaction_outlined, size: 15, color: Color(0xFF94A3B8)),
-                      ),
+                      if (isMe) ...[
+                        const SizedBox(width: 4),
+                        WhatsAppCheckmarks(status: message.status, size: 15),
+                      ],
                     ],
                   ),
                 ],
@@ -142,31 +157,34 @@ class MessageBubble extends StatelessWidget {
             ),
           ),
           if (grouped.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 3),
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: grouped.entries.map((entry) {
-                  final emoji = entry.key;
-                  final list = entry.value;
-                  return InkWell(
-                    onTap: () => onReact(emoji),
-                    borderRadius: BorderRadius.circular(12),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                      decoration: BoxDecoration(
-                        color: AppColors.appBar,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: AppColors.border),
+            Transform.translate(
+              offset: const Offset(0, -4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                child: Wrap(
+                  spacing: 4,
+                  children: grouped.entries.map((entry) {
+                    return InkWell(
+                      onTap: () => onReact(entry.key),
+                      borderRadius: BorderRadius.circular(14),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: Colors.white,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: AppColors.border),
+                          boxShadow: [
+                            BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 2),
+                          ],
+                        ),
+                        child: Text(
+                          entry.value.length > 1 ? '${entry.key} ${entry.value.length}' : entry.key,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
-                      child: Text(
-                        '$emoji ${list.length}',
-                        style: const TextStyle(fontSize: 12),
-                      ),
-                    ),
-                  );
-                }).toList(),
+                    );
+                  }).toList(),
+                ),
               ),
             ),
         ],
@@ -183,7 +201,7 @@ class MessageBubble extends StatelessWidget {
       if (w.startsWith('@') && w.length > 1) {
         spans.add(TextSpan(
           text: '$w$suffix',
-          style: const TextStyle(color: Color(0xFF53BDEB), fontWeight: FontWeight.bold),
+          style: const TextStyle(color: AppColors.badgeBlue, fontWeight: FontWeight.w700),
         ));
       } else {
         spans.add(TextSpan(text: '$w$suffix'));
@@ -206,13 +224,13 @@ class MessageBubble extends StatelessWidget {
           borderRadius: BorderRadius.circular(10),
           child: Image.network(
             fullUrl,
-            height: 180,
+            height: 185,
             width: 240,
             fit: BoxFit.cover,
             errorBuilder: (_, _, _) => Container(
               padding: const EdgeInsets.all(12),
-              color: Colors.black26,
-              child: Text('🖼️ ${media.originalName}'),
+              color: AppColors.surfaceGray,
+              child: Text(media.originalName),
             ),
           ),
         ),
@@ -226,13 +244,13 @@ class MessageBubble extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(
-            color: Colors.black26,
+            color: AppColors.surfaceGray,
             borderRadius: BorderRadius.circular(10),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.insert_drive_file_rounded, color: AppColors.emerald),
+              const Icon(Icons.insert_drive_file_rounded, color: AppColors.emeraldDark),
               const SizedBox(width: 8),
               Flexible(
                 child: Column(
@@ -261,7 +279,7 @@ class MessageBubble extends StatelessWidget {
   void _showReactionSheet(BuildContext context) {
     showModalBottomSheet(
       context: context,
-      backgroundColor: AppColors.appBar,
+      backgroundColor: Colors.white,
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
       ),
@@ -270,8 +288,6 @@ class MessageBubble extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Text('تفاعل مع الرسالة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-            const SizedBox(height: 14),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: kReactionEmojis.map((e) {
@@ -284,7 +300,7 @@ class MessageBubble extends StatelessWidget {
                   child: Container(
                     padding: const EdgeInsets.all(8),
                     decoration: BoxDecoration(
-                      color: AppColors.card,
+                      color: AppColors.surfaceGray,
                       borderRadius: BorderRadius.circular(24),
                     ),
                     child: Text(e, style: const TextStyle(fontSize: 24)),
@@ -294,7 +310,7 @@ class MessageBubble extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             ListTile(
-              leading: const Icon(Icons.reply_rounded, color: AppColors.emerald),
+              leading: const Icon(Icons.reply_rounded, color: AppColors.emeraldDark),
               title: const Text('رد على الرسالة'),
               onTap: () {
                 Navigator.pop(context);

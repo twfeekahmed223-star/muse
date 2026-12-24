@@ -5,12 +5,14 @@ import '../models/models.dart';
 import '../services/api_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/message_bubble.dart';
+import '../widgets/muse_avatar.dart';
 import 'admin_users_screen.dart';
 import 'auth_screen.dart';
 import 'chat_screen.dart';
 import 'connect_muse_screen.dart';
 import 'create_group_screen.dart';
-import 'railway_server_screen.dart';
+import 'notifications_screen.dart';
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -21,12 +23,13 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeScreenState extends State<HomeScreen> {
   List<ChatRoom> _rooms = [];
-  ServerRegionInfo? _region;
+  int _pendingInvitesCount = 0;
   bool _loading = true;
   int _tabIndex = 0;
 
   StreamSubscription? _roomSub;
   StreamSubscription? _statusSub;
+  StreamSubscription? _inviteSub;
 
   @override
   void initState() {
@@ -36,18 +39,35 @@ class _HomeScreenState extends State<HomeScreen> {
 
     _roomSub = SocketService.instance.onRoomUpdated.listen((_) => _loadRoomsOnly());
     _statusSub = SocketService.instance.onMuseStatusChanged.listen((_) => _loadRoomsOnly());
+    _inviteSub = SocketService.instance.onInviteReceived.listen((ev) {
+      _loadPendingInvitesCount();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('طلب دعوة جديد إلى جروب "${ev['room_name'] ?? ''}" من ${ev['invited_by_name'] ?? ''}'),
+            backgroundColor: AppColors.emeraldDark,
+            action: SnackBarAction(
+              label: 'عرض',
+              textColor: Colors.white,
+              onPressed: _openNotifications,
+            ),
+          ),
+        );
+      }
+    });
   }
 
   @override
   void dispose() {
     _roomSub?.cancel();
     _statusSub?.cancel();
+    _inviteSub?.cancel();
     super.dispose();
   }
 
   Future<void> _loadAll() async {
     setState(() => _loading = true);
-    await Future.wait([_loadRoomsOnly(), _checkRegion()]);
+    await Future.wait([_loadRoomsOnly(), _loadPendingInvitesCount()]);
     if (mounted) setState(() => _loading = false);
   }
 
@@ -58,10 +78,10 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (_) {}
   }
 
-  Future<void> _checkRegion() async {
+  Future<void> _loadPendingInvitesCount() async {
     try {
-      final info = await ApiService.instance.checkServerRegion();
-      if (mounted) setState(() => _region = info);
+      final list = await ApiService.instance.fetchPendingInvites();
+      if (mounted) setState(() => _pendingInvitesCount = list.length);
     } catch (_) {}
   }
 
@@ -69,6 +89,11 @@ class _HomeScreenState extends State<HomeScreen> {
     if (_tabIndex == 1) return _rooms.where((r) => r.isDm).toList();
     if (_tabIndex == 2) return _rooms.where((r) => r.isGroup).toList();
     return _rooms;
+  }
+
+  Future<void> _openNotifications() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const NotificationsScreen()));
+    _loadAll();
   }
 
   Future<void> _openConnectMuse() async {
@@ -106,98 +131,57 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final me = ApiService.instance.currentUser;
-    final isUs = _region?.isUsServer == true;
 
     return Scaffold(
       appBar: AppBar(
-        title: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Muse Community', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 18)),
-            Text(
-              '${me?.isAdmin == true ? '👑 ' : ''}${me?.displayName ?? ''} (@${me?.username ?? ''})',
-              style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
-            ),
-          ],
+        title: const Text(
+          'Muse Community',
+          style: TextStyle(color: AppColors.emeraldDark, fontWeight: FontWeight.w800, fontSize: 21),
         ),
         actions: [
-          // Simple 1-tap Users Database Button for Admin!
+          // Admin Users Database button (ONLY visible to Admin!)
           if (me?.isAdmin == true)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 3),
-              child: InkWell(
-                onTap: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AdminUsersScreen()),
-                ),
-                borderRadius: BorderRadius.circular(20),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: AppColors.warning.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(20),
-                    border: Border.all(color: AppColors.warning.withValues(alpha: 0.7)),
-                  ),
-                  child: const Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(Icons.people_alt_rounded, size: 15, color: AppColors.warning),
-                      SizedBox(width: 4),
-                      Text(
-                        'المستخدمين',
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.bold, color: AppColors.warning),
-                      ),
-                    ],
-                  ),
-                ),
+            IconButton(
+              tooltip: 'قاعدة بيانات المستخدمين',
+              icon: const Icon(Icons.people_alt_outlined, color: AppColors.textPrimary),
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AdminUsersScreen()),
               ),
             ),
 
-          // Clean Railway US status badge (no proxy clutter)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 3),
-            child: InkWell(
-              onTap: () async {
-                await Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const RailwayServerScreen()),
-                );
-                _checkRegion();
-              },
-              borderRadius: BorderRadius.circular(20),
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-                decoration: BoxDecoration(
-                  color: isUs ? AppColors.emerald.withValues(alpha: 0.2) : AppColors.usBlue.withValues(alpha: 0.18),
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(color: isUs ? AppColors.emerald : AppColors.usBlue, width: 1),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Text('🇺🇸', style: TextStyle(fontSize: 12.5)),
-                    const SizedBox(width: 3),
-                    Text(
-                      isUs ? 'US' : 'Server',
-                      style: TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.bold,
-                        color: isUs ? AppColors.emerald : AppColors.usBlue,
+          // Pending Group Invites Bell with live red badge
+          IconButton(
+            tooltip: 'الإشعارات وطلبات الدعوة',
+            onPressed: _openNotifications,
+            icon: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                const Icon(Icons.notifications_none_rounded, color: AppColors.textPrimary),
+                if (_pendingInvitesCount > 0)
+                  Positioned(
+                    right: -4,
+                    top: -4,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(color: AppColors.badgeRed, shape: BoxShape.circle),
+                      constraints: const BoxConstraints(minWidth: 18, minHeight: 18),
+                      child: Text(
+                        '$_pendingInvitesCount',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
                       ),
                     ),
-                  ],
-                ),
-              ),
+                  ),
+              ],
             ),
           ),
 
           PopupMenuButton<String>(
+            icon: const Icon(Icons.more_vert_rounded, color: AppColors.textPrimary),
             onSelected: (v) async {
               if (v == 'admin') {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminUsersScreen()));
-              } else if (v == 'server') {
-                await Navigator.push(context, MaterialPageRoute(builder: (_) => const RailwayServerScreen()));
-                _checkRegion();
               } else if (v == 'logout') {
                 SocketService.instance.disconnect();
                 await ApiService.instance.logout();
@@ -207,28 +191,29 @@ class _HomeScreenState extends State<HomeScreen> {
             },
             itemBuilder: (_) => [
               if (me?.isAdmin == true)
-                const PopupMenuItem(value: 'admin', child: Text('👥 قاعدة بيانات المستخدمين (الأدمن)')),
-              const PopupMenuItem(value: 'server', child: Text('🇺🇸 إعدادات سيرفر Railway')),
-              const PopupMenuItem(value: 'logout', child: Text('تسجيل الخروج / تبديل حساب')),
+                const PopupMenuItem(value: 'admin', child: Text('قاعدة بيانات المستخدمين')),
+              const PopupMenuItem(value: 'logout', child: Text('تسجيل الخروج')),
             ],
           ),
         ],
       ),
       body: Column(
         children: [
+          // WhatsApp-style soft gray filter bar
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-            color: AppColors.surface,
+            padding: const EdgeInsets.fromLTRB(14, 4, 14, 10),
+            color: AppColors.bg,
             child: Row(
               children: [
-                _filterChip(0, 'الكل (${_rooms.length})'),
+                _filterChip(0, 'الكل'),
                 const SizedBox(width: 8),
-                _filterChip(1, '✨ ميوز (${_rooms.where((r) => r.isDm).length})'),
+                _filterChip(1, 'ميوز (${_rooms.where((r) => r.isDm).length})'),
                 const SizedBox(width: 8),
-                _filterChip(2, '👥 الجروبات (${_rooms.where((r) => r.isGroup).length})'),
+                _filterChip(2, 'الجروبات (${_rooms.where((r) => r.isGroup).length})'),
               ],
             ),
           ),
+          const Divider(height: 1),
           Expanded(
             child: _loading
                 ? const Center(child: CircularProgressIndicator())
@@ -239,23 +224,23 @@ class _HomeScreenState extends State<HomeScreen> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Text('✨', style: TextStyle(fontSize: 48)),
-                              const SizedBox(height: 12),
+                              const MuseAvatar(avatarKey: 'muse_01', radius: 40),
+                              const SizedBox(height: 14),
                               const Text(
-                                'ابدأ بربط أول ميوز في حسابك!',
-                                style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                                'ابدأ بربط أول ميوز في حسابك',
+                                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                               ),
                               const SizedBox(height: 6),
                               const Text(
-                                'كل ميوز هتضيفه هيبقى ليه غرفة خاصة زي الواتساب، وتقدر تجمعهم في جروبات شغل برابط دعوة.',
+                                'كل ميوز تضيفه يظهر في غرفة خاصة زي الواتساب، وتقدر تجمعهم في جروبات عمل.',
                                 textAlign: TextAlign.center,
-                                style: TextStyle(color: AppColors.textSecondary),
+                                style: TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 18),
                               FilledButton.icon(
                                 onPressed: _openConnectMuse,
                                 icon: const Icon(Icons.link_rounded),
-                                label: const Text('ربط ميوز جديد الآن'),
+                                label: const Text('ربط ميوز جديد'),
                               ),
                             ],
                           ),
@@ -265,34 +250,19 @@ class _HomeScreenState extends State<HomeScreen> {
                         onRefresh: _loadAll,
                         child: ListView.separated(
                           itemCount: _filteredRooms.length,
-                          separatorBuilder: (_, _) => const Divider(height: 1, indent: 76, color: AppColors.border),
+                          separatorBuilder: (_, _) => const Divider(height: 1, indent: 78),
                           itemBuilder: (_, i) {
                             final r = _filteredRooms[i];
                             final isOnlineMuse = r.isDm && r.dmMuse?.isOnline == true;
+                            final last = r.lastMessage;
+                            final lastIsMe = last != null && last.senderType == 'user' && last.senderId == me?.id;
+
                             return ListTile(
                               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
-                              leading: Stack(
-                                children: [
-                                  CircleAvatar(
-                                    radius: 25,
-                                    backgroundColor: r.isDm ? AppColors.museViolet : AppColors.emerald,
-                                    child: Text(r.avatarEmoji, style: const TextStyle(fontSize: 22)),
-                                  ),
-                                  if (isOnlineMuse)
-                                    Positioned(
-                                      right: 0,
-                                      bottom: 0,
-                                      child: Container(
-                                        width: 13,
-                                        height: 13,
-                                        decoration: BoxDecoration(
-                                          color: const Color(0xFF22C55E),
-                                          shape: BoxShape.circle,
-                                          border: Border.all(color: AppColors.bg, width: 2),
-                                        ),
-                                      ),
-                                    ),
-                                ],
+                              leading: MuseAvatar(
+                                avatarKey: r.avatarKey,
+                                radius: 26,
+                                showOnlineDot: isOnlineMuse,
                               ),
                               title: Row(
                                 children: [
@@ -301,32 +271,35 @@ class _HomeScreenState extends State<HomeScreen> {
                                       r.name,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5),
+                                      style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 15.5, color: AppColors.textPrimary),
                                     ),
                                   ),
-                                  if (r.isGroup)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.appBar,
-                                        borderRadius: BorderRadius.circular(10),
-                                      ),
-                                      child: Text(
-                                        '✨${r.museCount} 👤${r.humanCount}',
-                                        style: const TextStyle(fontSize: 11, color: AppColors.textSecondary),
-                                      ),
+                                  if (last != null)
+                                    Text(
+                                      _formatShortTime(last.createdAt),
+                                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
                                     ),
                                 ],
                               ),
                               subtitle: Padding(
                                 padding: const EdgeInsets.only(top: 3),
-                                child: Text(
-                                  r.lastMessage != null
-                                      ? '${r.lastMessage!.senderType == 'system' ? '' : '${r.lastMessage!.senderName}: '}${r.lastMessage!.content}'
-                                      : (r.isDm ? 'اضغط لبدء المحادثة مع ميوز' : 'جروب عمل جديد'),
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(color: AppColors.textSecondary, fontSize: 13),
+                                child: Row(
+                                  children: [
+                                    if (lastIsMe) ...[
+                                      WhatsAppCheckmarks(status: last.status, size: 15),
+                                      const SizedBox(width: 4),
+                                    ],
+                                    Expanded(
+                                      child: Text(
+                                        last != null
+                                            ? '${last.senderType == 'system' || lastIsMe ? '' : '${last.senderName}: '}${last.content}'
+                                            : (r.isDm ? 'اضغط لبدء المحادثة' : 'جروب عمل'),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ),
                               onTap: () => _openRoom(r),
@@ -343,18 +316,19 @@ class _HomeScreenState extends State<HomeScreen> {
         children: [
           FloatingActionButton.extended(
             heroTag: 'new_group',
-            backgroundColor: AppColors.appBar,
+            backgroundColor: AppColors.surfaceGray,
             foregroundColor: AppColors.textPrimary,
+            elevation: 2,
             onPressed: _openCreateGroup,
-            icon: const Icon(Icons.group_add_rounded),
-            label: const Text('جروب جديد'),
+            icon: const Icon(Icons.group_add_outlined),
+            label: const Text('جروب جديد', style: TextStyle(fontWeight: FontWeight.w600)),
           ),
           const SizedBox(height: 10),
           FloatingActionButton.extended(
             heroTag: 'connect_muse',
             onPressed: _openConnectMuse,
-            icon: const Icon(Icons.link_rounded),
-            label: const Text('ربط ميوز'),
+            icon: const Icon(Icons.add_link_rounded),
+            label: const Text('ربط ميوز', style: TextStyle(fontWeight: FontWeight.w700)),
           ),
         ],
       ),
@@ -364,10 +338,24 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _filterChip(int idx, String label) {
     final active = _tabIndex == idx;
     return ChoiceChip(
-      label: Text(label, style: TextStyle(fontSize: 12.5, fontWeight: active ? FontWeight.bold : FontWeight.normal)),
+      label: Text(
+        label,
+        style: TextStyle(
+          fontSize: 13,
+          fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+          color: active ? AppColors.emeraldDark : AppColors.textSecondary,
+        ),
+      ),
       selected: active,
-      selectedColor: AppColors.emerald.withValues(alpha: 0.25),
+      showCheckmark: false,
       onSelected: (_) => setState(() => _tabIndex = idx),
     );
+  }
+
+  String _formatShortTime(String iso) {
+    final dt = DateTime.tryParse(iso.replaceFirst(' ', 'T'));
+    if (dt == null) return '';
+    final local = dt.toLocal();
+    return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   }
 }

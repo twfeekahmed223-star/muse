@@ -11,35 +11,19 @@ class ApiService {
   ApiService._();
   static final ApiService instance = ApiService._();
 
-  static const _kServerUrl = 'muse_railway_server_url';
-  static const _kGoogleClientId = 'muse_google_web_client_id';
   static const _kToken = 'muse_auth_token';
 
-  String serverUrl = AppConfig.fallbackServerUrl;
-  String googleWebClientId = AppConfig.defaultGoogleWebClientId;
+  // Production endpoints come strictly from AppConfig (never exposed to end users)
+  String get serverUrl => AppConfig.defaultRailwayUrl.replaceAll(RegExp(r'/+$'), '');
+  String get googleWebClientId => AppConfig.defaultGoogleWebClientId;
+
   String? token;
   AppUser? currentUser;
-  ServerRegionInfo? lastRegionInfo;
 
   final http.Client _client = http.Client();
 
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
-    final savedUrl = prefs.getString(_kServerUrl);
-    if (savedUrl != null &&
-        savedUrl.trim().isNotEmpty &&
-        !savedUrl.contains('10.0.2.2') &&
-        !savedUrl.contains('localhost')) {
-      serverUrl = savedUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    } else {
-      serverUrl = AppConfig.fallbackServerUrl;
-    }
-    final savedGoogleId = prefs.getString(_kGoogleClientId);
-    if (savedGoogleId != null && savedGoogleId.trim().isNotEmpty) {
-      googleWebClientId = savedGoogleId.trim();
-    } else {
-      googleWebClientId = AppConfig.defaultGoogleWebClientId;
-    }
     token = prefs.getString(_kToken);
 
     if (token != null && token!.isNotEmpty) {
@@ -50,19 +34,6 @@ class ApiService {
         currentUser = null;
       }
     }
-  }
-
-  Future<void> saveServerConfig({
-    required String newServerUrl,
-    String? newGoogleWebClientId,
-  }) async {
-    serverUrl = newServerUrl.trim().replaceAll(RegExp(r'/+$'), '');
-    if (newGoogleWebClientId != null) {
-      googleWebClientId = newGoogleWebClientId.trim();
-    }
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setString(_kServerUrl, serverUrl);
-    await prefs.setString(_kGoogleClientId, googleWebClientId);
   }
 
   Future<void> saveAuth(String newToken, AppUser user) async {
@@ -108,17 +79,7 @@ class ApiService {
     return '$serverUrl$relativeOrFull';
   }
 
-  // ---- Railway US Region Status ----
-  Future<ServerRegionInfo> checkServerRegion() async {
-    final sw = Stopwatch()..start();
-    final res = await _client.get(_uri('/api/system/region'), headers: _headers);
-    sw.stop();
-    final data = _parse(res);
-    lastRegionInfo = ServerRegionInfo.fromJson(data, latencyMs: sw.elapsedMilliseconds);
-    return lastRegionInfo!;
-  }
-
-  // ---- Auth (Google Sign-In + Password) ----
+  // ---- Auth ----
   Future<AppUser> signInWithGoogle() async {
     final gsi = GoogleSignIn(
       scopes: const ['email', 'profile'],
@@ -131,9 +92,7 @@ class ApiService {
     final auth = await account.authentication;
     final idToken = auth.idToken;
     if (idToken == null || idToken.isEmpty) {
-      throw Exception(
-        'لم يتم الحصول على Google ID Token — تأكد من إضافة Google Web Client ID في إعدادات السيرفر أو Google Cloud Console',
-      );
+      throw Exception('تعذر التحقق من حساب جوجل الآن — حاول مرة أخرى');
     }
 
     final res = await _client.post(
@@ -182,7 +141,7 @@ class ApiService {
     return AppUser.fromJson(data['user']);
   }
 
-  // ---- Admin Users Database Dashboard ----
+  // ---- Admin Users Dashboard ----
   Future<({AdminStats stats, List<AdminUserRecord> users})> fetchAdminOverview({String q = ''}) async {
     final res = await _client.get(
       _uri('/api/admin/overview', q.trim().isNotEmpty ? {'q': q.trim()} : null),
@@ -209,6 +168,22 @@ class ApiService {
     _parse(res);
   }
 
+  // ---- Notifications & Pending Invites ----
+  Future<List<PendingInvite>> fetchPendingInvites() async {
+    final res = await _client.get(_uri('/api/notifications/invites'), headers: _headers);
+    final data = _parse(res);
+    return (data['invites'] as List? ?? []).map((e) => PendingInvite.fromJson(e)).toList();
+  }
+
+  Future<void> respondToInvite(String inviteId, bool accept) async {
+    final res = await _client.post(
+      _uri('/api/notifications/invites/$inviteId/respond'),
+      headers: _headers,
+      body: jsonEncode({'accept': accept}),
+    );
+    _parse(res);
+  }
+
   // ---- Muses ----
   Future<List<MuseAgent>> fetchMuses() async {
     final res = await _client.get(_uri('/api/muses'), headers: _headers);
@@ -219,7 +194,7 @@ class ApiService {
   Future<Map<String, dynamic>> createMuse({
     required String name,
     required String rolePrompt,
-    required String avatarEmoji,
+    required String avatarKey,
   }) async {
     final res = await _client.post(
       _uri('/api/muses'),
@@ -227,7 +202,7 @@ class ApiService {
       body: jsonEncode({
         'name': name,
         'role_prompt': rolePrompt,
-        'avatar_emoji': avatarEmoji,
+        'avatar_key': avatarKey,
       }),
     );
     return _parse(res);
@@ -236,6 +211,12 @@ class ApiService {
   Future<Map<String, dynamic>> fetchPairingPrompt(String museId) async {
     final res = await _client.get(_uri('/api/muses/$museId/pairing-prompt'), headers: _headers);
     return _parse(res);
+  }
+
+  Future<String> rotateMuseToken(String museId) async {
+    final res = await _client.post(_uri('/api/muses/$museId/rotate-token'), headers: _headers);
+    final data = _parse(res);
+    return data['secret_token'] ?? '';
   }
 
   Future<void> toggleMuseSimulator(String museId, bool enable) async {
@@ -247,7 +228,7 @@ class ApiService {
     _parse(res);
   }
 
-  // ---- Rooms & Groups ----
+  // ---- Rooms, Roles & Resettable Invite Links ----
   Future<List<ChatRoom>> fetchRooms() async {
     final res = await _client.get(_uri('/api/rooms'), headers: _headers);
     final data = _parse(res);
@@ -257,7 +238,7 @@ class ApiService {
   Future<ChatRoom> createGroup({
     required String name,
     required String description,
-    required String avatarEmoji,
+    required String avatarKey,
     List<String> museIds = const [],
   }) async {
     final res = await _client.post(
@@ -266,7 +247,7 @@ class ApiService {
       body: jsonEncode({
         'name': name,
         'description': description,
-        'avatar_emoji': avatarEmoji,
+        'avatar_key': avatarKey,
         'muse_ids': museIds,
       }),
     );
@@ -284,7 +265,17 @@ class ApiService {
     return ChatRoom.fromJson(data['room']);
   }
 
-  Future<void> inviteMemberToRoom(String roomId, {required String memberType, String? memberId, String? username}) async {
+  Future<Map<String, dynamic>> resetGroupInviteLink(String roomId) async {
+    final res = await _client.post(_uri('/api/rooms/$roomId/reset-invite'), headers: _headers);
+    return _parse(res);
+  }
+
+  Future<Map<String, dynamic>> inviteMemberToRoom(
+    String roomId, {
+    required String memberType,
+    String? memberId,
+    String? username,
+  }) async {
     final res = await _client.post(
       _uri('/api/rooms/$roomId/invite-member'),
       headers: _headers,
@@ -293,6 +284,23 @@ class ApiService {
         'member_id': ?memberId,
         'username': ?username,
       }),
+    );
+    return _parse(res);
+  }
+
+  Future<void> setRoomMemberRole(String roomId, String userId, String role) async {
+    final res = await _client.patch(
+      _uri('/api/rooms/$roomId/members/$userId/role'),
+      headers: _headers,
+      body: jsonEncode({'role': role}),
+    );
+    _parse(res);
+  }
+
+  Future<void> removeRoomMember(String roomId, String memberType, String memberId) async {
+    final res = await _client.delete(
+      _uri('/api/rooms/$roomId/members/$memberType/$memberId'),
+      headers: _headers,
     );
     _parse(res);
   }
@@ -350,7 +358,7 @@ class ApiService {
     return ChatMessage.fromJson(data['message']);
   }
 
-  // ---- Vault, Delegations & Linked Accounts ----
+  // ---- Vault & Delegations ----
   Future<Map<String, dynamic>> fetchRoomVault(String roomId) async {
     final res = await _client.get(_uri('/api/rooms/$roomId/vault'), headers: _headers);
     return _parse(res);
@@ -373,30 +381,6 @@ class ApiService {
         'can_command': canCommand,
       }),
     );
-    _parse(res);
-  }
-
-  Future<void> addLinkedAccount({
-    required String provider,
-    required String label,
-    required String handle,
-    String? roomId,
-  }) async {
-    final res = await _client.post(
-      _uri('/api/linked-accounts'),
-      headers: _headers,
-      body: jsonEncode({
-        'provider': provider,
-        'account_label': label,
-        'account_handle': handle,
-        'room_id': ?roomId,
-      }),
-    );
-    _parse(res);
-  }
-
-  Future<void> deleteLinkedAccount(String id) async {
-    final res = await _client.delete(_uri('/api/linked-accounts/$id'), headers: _headers);
     _parse(res);
   }
 }

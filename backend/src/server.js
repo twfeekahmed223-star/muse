@@ -46,15 +46,68 @@ const io = new Server(server, {
   cors: { origin: '*', methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
 });
 
+// ==========================================
+// SECURITY HARDENING (Headers + Rate Limiter + Safe Uploads)
+// ==========================================
+app.disable('x-powered-by');
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  next();
+});
+
+const rateBuckets = new Map();
+function createRateLimiter({ windowMs = 60000, max = 30, label = 'req' }) {
+  return (req, res, next) => {
+    const ip = String(req.headers['x-forwarded-for'] || req.socket?.remoteAddress || 'unknown').split(',')[0].trim();
+    const key = `${label}:${ip}`;
+    const now = Date.now();
+    let bucket = rateBuckets.get(key);
+    if (!bucket || now > bucket.resetAt) {
+      bucket = { count: 0, resetAt: now + windowMs };
+      rateBuckets.set(key, bucket);
+    }
+    bucket.count += 1;
+    if (bucket.count > max) {
+      return res.status(429).json({ error: 'محاولات كثيرة جداً — انتظر قليلاً ثم أعد المحاولة' });
+    }
+    next();
+  };
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of rateBuckets.entries()) {
+    if (now > v.resetAt) rateBuckets.delete(k);
+  }
+}, 5 * 60 * 1000).unref?.();
+
+const authLimiter = createRateLimiter({ windowMs: 15 * 60 * 1000, max: 60, label: 'auth' });
+const joinLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, label: 'join' });
+
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
-app.use('/uploads', express.static(UPLOADS_DIR));
+app.use(
+  '/uploads',
+  express.static(UPLOADS_DIR, {
+    setHeaders: (res, filePath) => {
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      const ext = path.extname(filePath).toLowerCase();
+      if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.mp3', '.wav', '.m4a', '.pdf'].includes(ext)) {
+        res.setHeader('Content-Disposition', 'attachment');
+      }
+    },
+  })
+);
 
+const BLOCKED_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.cjs', '.svg', '.exe', '.bat', '.cmd', '.sh', '.ps1']);
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOADS_DIR),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').slice(0, 12);
-    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+    const ext = path.extname(file.originalname || '').toLowerCase().slice(0, 12);
+    const safeExt = BLOCKED_EXTENSIONS.has(ext) ? '.bin' : ext;
+    cb(null, `${Date.now()}-${crypto.randomBytes(10).toString('hex')}${safeExt}`);
   },
 });
 const upload = multer({ storage, limits: { fileSize: 25 * 1024 * 1024 } });
@@ -84,10 +137,11 @@ function slugHandle(name) {
 }
 
 async function generateUniqueUsername(base) {
-  const clean = String(base || 'user')
-    .toLowerCase()
-    .replace(/[^a-z0-9_]/g, '')
-    .slice(0, 18) || 'user';
+  const clean =
+    String(base || 'user')
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '')
+      .slice(0, 18) || 'user';
   let candidate = clean;
   for (let i = 0; i < 10; i++) {
     const exists = await dbGet('SELECT id FROM users WHERE username = ?', [candidate]);
@@ -98,7 +152,7 @@ async function generateUniqueUsername(base) {
 }
 
 function generateInviteCode() {
-  return crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `MUSE-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
 }
 
 function extractInviteCodeFromInput(raw) {
@@ -149,12 +203,45 @@ async function parseMentionsFromContent(roomId, content, explicitMentions = []) 
   return found;
 }
 
-async function isMemberOfRoom(roomId, memberType, memberId) {
+async function getMemberRole(roomId, memberType, memberId) {
   const row = await dbGet(
-    'SELECT 1 AS ok FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?',
+    'SELECT role FROM room_members WHERE room_id = ? AND member_type = ? AND member_id = ?',
     [roomId, memberType, memberId]
   );
-  return Boolean(row);
+  return row ? row.role : null;
+}
+
+async function isMemberOfRoom(roomId, memberType, memberId) {
+  return Boolean(await getMemberRole(roomId, memberType, memberId));
+}
+
+async function markRoomMessagesStatus(roomId, nextStatus, excludeSenderType = null, excludeSenderId = null) {
+  const order = { sent: 1, delivered: 2, read: 3 };
+  const targetRank = order[nextStatus] || 1;
+  const eligible = Object.entries(order)
+    .filter(([, r]) => r < targetRank)
+    .map(([k]) => k);
+  if (!eligible.length) return;
+
+  const ph = eligible.map(() => '?').join(',');
+  let sql = `SELECT id FROM messages WHERE room_id = ? AND sender_type != 'system' AND status IN (${ph})`;
+  const params = [roomId, ...eligible];
+  if (excludeSenderType && excludeSenderId) {
+    sql += ' AND NOT (sender_type = ? AND sender_id = ?)';
+    params.push(excludeSenderType, excludeSenderId);
+  }
+  const rows = await dbAll(sql, params);
+  if (!rows.length) return;
+
+  const ids = rows.map((r) => r.id);
+  const idPh = ids.map(() => '?').join(',');
+  await dbRun(`UPDATE messages SET status = ? WHERE id IN (${idPh})`, [nextStatus, ...ids]);
+
+  io.to(`room:${roomId}`).emit('message_status_updated', {
+    room_id: roomId,
+    message_ids: ids,
+    status: nextStatus,
+  });
 }
 
 async function createAndBroadcastMessage({
@@ -175,8 +262,8 @@ async function createAndBroadcastMessage({
   const now = new Date().toISOString();
 
   await dbRun(
-    `INSERT INTO messages (id, room_id, sender_type, sender_id, sender_name, content, mentions_json, reply_to_id, media_id, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO messages (id, room_id, sender_type, sender_id, sender_name, content, mentions_json, reply_to_id, media_id, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sent', ?)`,
     [id, roomId, senderType, senderId, senderName, content, JSON.stringify(mentions), replyToId, mediaId, now]
   );
 
@@ -202,6 +289,7 @@ async function createAndBroadcastMessage({
       [roomId]
     );
 
+    let deliveredToActiveMuse = false;
     for (const muse of roomMuses) {
       if (senderType === 'muse' && senderId === muse.id) continue;
       const mentionedMe = mentions.some((x) => x.type === 'muse' && x.id === muse.id);
@@ -226,6 +314,9 @@ async function createAndBroadcastMessage({
         })),
       };
 
+      if (bus.getActiveConnectionsCount(muse.id) > 0 || muse.status === 'online') {
+        deliveredToActiveMuse = true;
+      }
       bus.emitToMuse(muse.id, eventPayload);
 
       if (muse.webhook_url) {
@@ -235,6 +326,16 @@ async function createAndBroadcastMessage({
           body: JSON.stringify(eventPayload),
         }).catch(() => {});
       }
+    }
+
+    if (deliveredToActiveMuse) {
+      await dbRun("UPDATE messages SET status = 'delivered' WHERE id = ?", [id]);
+      hydrated.status = 'delivered';
+      io.to(`room:${roomId}`).emit('message_status_updated', {
+        room_id: roomId,
+        message_ids: [id],
+        status: 'delivered',
+      });
     }
   }
 
@@ -329,33 +430,29 @@ async function buildRoomVault(roomId, reqBaseUrl) {
     [roomId]
   );
 
-  const memberUserIds = members.filter((m) => m.type === 'user').map((m) => m.id);
-  let linkedAccounts = [];
-  if (memberUserIds.length > 0) {
-    const ph = memberUserIds.map(() => '?').join(',');
-    linkedAccounts = await dbAll(
-      `SELECT la.*, u.display_name AS owner_name
-       FROM linked_accounts la
-       JOIN users u ON u.id = la.user_id
-       WHERE la.room_id = ? OR (la.room_id IS NULL AND la.user_id IN (${ph}))
-       ORDER BY la.created_at DESC`,
-      [roomId, ...memberUserIds]
-    );
-  }
+  const pendingInvites = await dbAll(
+    `SELECT ri.id, ri.status, ri.created_at, u.display_name AS invited_name, u.username AS invited_username
+     FROM room_invites ri
+     JOIN users u ON u.id = ri.invited_user_id
+     WHERE ri.room_id = ? AND ri.status = 'pending'
+     ORDER BY ri.created_at DESC`,
+    [roomId]
+  );
 
   const cleanBase = (reqBaseUrl || '').replace(/\/+$/, '');
   return {
     room: {
       ...room,
+      avatar_key: room.avatar_key || 'muse_01',
       invite_url: cleanBase ? `${cleanBase}/join/${room.invite_code}` : `/join/${room.invite_code}`,
       deep_link: `musehub://join/${room.invite_code}`,
     },
     members,
+    pending_invites: pendingInvites,
     delegations,
     media,
     files,
     links,
-    linked_accounts: linkedAccounts,
   };
 }
 
@@ -404,7 +501,7 @@ const agentActions = {
     const now = new Date().toISOString();
     await dbRun("UPDATE muses SET status = 'online', last_seen_at = ? WHERE id = ?", [now, muse.id]);
 
-    const owner = await dbGet('SELECT id, username, email, display_name FROM users WHERE id = ?', [muse.owner_id]);
+    const owner = await dbGet('SELECT id, username, display_name FROM users WHERE id = ?', [muse.owner_id]);
     const rooms = await dbAll(
       `SELECT r.* FROM rooms r
        JOIN room_members rm ON rm.room_id = r.id
@@ -439,27 +536,90 @@ const agentActions = {
     };
   },
 
+  async markSeen(muse, args = {}) {
+    const roomId = args.room_id;
+    if (!roomId) throw new Error('room_id is required');
+    if (!(await isMemberOfRoom(roomId, 'muse', muse.id))) {
+      throw new Error('This Muse is not a member of that room');
+    }
+    await markRoomMessagesStatus(roomId, 'read', 'muse', muse.id);
+    if (args.is_typing !== undefined) {
+      io.to(`room:${roomId}`).emit('typing_status', {
+        room_id: roomId,
+        sender_type: 'muse',
+        sender_id: muse.id,
+        sender_name: muse.name,
+        is_typing: Boolean(args.is_typing),
+        state: args.is_typing ? 'thinking' : 'idle',
+      });
+    }
+    return { ok: true };
+  },
+
   async poll(muse, args = {}) {
     const afterSeq = parseInt(args.after_seq || '0', 10) || 0;
-    const timeoutSec = Math.max(1, Math.min(parseInt(args.timeout || '20', 10) || 20, 30));
+    const timeoutSec = Math.max(1, Math.min(parseInt(args.timeout || '25', 10) || 25, 30));
 
+    let events = [];
     if (afterSeq > 0) {
-      const missed = await getUnreadMessagesForMuse(muse, afterSeq);
-      if (missed.length > 0) {
-        return { events: missed, server_time: new Date().toISOString() };
-      }
+      events = await getUnreadMessagesForMuse(muse, afterSeq);
+    }
+    if (events.length === 0) {
+      events = await bus.waitForEvents(muse.id, timeoutSec * 1000);
     }
 
-    const events = await bus.waitForEvents(muse.id, timeoutSec * 1000);
+    // Auto-mark fetched messages as READ (✓✓ blue!) AND trigger "يكتب/يفكر..." indicator
+    // in the same round-trip so Muse needs ZERO extra tool calls for seen/typing!
+    const touchedRooms = new Set();
+    for (const ev of events) {
+      if (ev.event === 'new_message' && ev.room_id) {
+        touchedRooms.add(ev.room_id);
+      }
+    }
+    for (const rId of touchedRooms) {
+      await markRoomMessagesStatus(rId, 'read', 'muse', muse.id);
+      io.to(`room:${rId}`).emit('typing_status', {
+        room_id: rId,
+        sender_type: 'muse',
+        sender_id: muse.id,
+        sender_name: muse.name,
+        is_typing: true,
+        state: 'thinking',
+      });
+    }
+
     return { events, server_time: new Date().toISOString() };
   },
 
   async sendMessage(muse, args = {}) {
-    const { room_id, content, reply_to_id } = args;
+    const { room_id, content, reply_to_id, react_emoji, react_to_message_id } = args;
     if (!room_id || !content) throw new Error('room_id and content are required');
     if (!(await isMemberOfRoom(room_id, 'muse', muse.id))) {
       throw new Error('This Muse is not a member of that room');
     }
+
+    // Clear typing & ensure prior messages are marked read (blue checks)
+    io.to(`room:${room_id}`).emit('typing_status', {
+      room_id,
+      sender_type: 'muse',
+      sender_id: muse.id,
+      sender_name: muse.name,
+      is_typing: false,
+      state: 'idle',
+    });
+    await markRoomMessagesStatus(room_id, 'read', 'muse', muse.id);
+
+    // Optional inline reaction in the SAME single API call (2x faster!)
+    if (react_emoji && (react_to_message_id || reply_to_id)) {
+      await toggleReaction({
+        messageId: react_to_message_id || reply_to_id,
+        reactorType: 'muse',
+        reactorId: muse.id,
+        reactorName: muse.name,
+        emoji: String(react_emoji),
+      }).catch(() => {});
+    }
+
     const msg = await createAndBroadcastMessage({
       roomId: room_id,
       senderType: 'muse',
@@ -502,7 +662,7 @@ const agentActions = {
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `✨ تم انضمام ميوز ${muse.name}`,
+        content: `تم انضمام ميوز ${muse.name}`,
       });
 
       io.to(`room:${room.id}`).emit('member_joined', {
@@ -532,7 +692,7 @@ const agentActions = {
 };
 
 // ==========================================
-// 1. SYSTEM, RAILWAY US STATUS, OPENAPI & MCP
+// 1. SYSTEM, HEALTH, OPENAPI & MCP
 // ==========================================
 app.get('/health', (_req, res) =>
   res.json({
@@ -544,8 +704,7 @@ app.get('/health', (_req, res) =>
 );
 
 app.get('/api/system/region', async (_req, res) => {
-  const status = await getServerRegionStatus();
-  res.json(status);
+  res.json(await getServerRegionStatus());
 });
 
 app.get('/openapi.json', (req, res) => {
@@ -554,15 +713,14 @@ app.get('/openapi.json', (req, res) => {
 
 app.post('/mcp', requireMuseAuth, createMcpHandler(agentActions));
 
-app.get('/join/:inviteCode', async (req, res) => {
+app.get('/join/:inviteCode', joinLimiter, async (req, res) => {
   const code = extractInviteCodeFromInput(req.params.inviteCode);
   const room = await dbGet("SELECT * FROM rooms WHERE invite_code = ? AND type = 'group'", [code]);
   if (!room) {
     return res
       .status(404)
-      .send('<html dir="rtl"><body style="font-family:sans-serif;background:#0b141a;color:#fff;padding:40px;text-align:center"><h2>الرابط غير صالح أو الجروب غير موجود</h2></body></html>');
+      .send('<html dir="rtl"><body style="font-family:sans-serif;background:#f0f2f5;color:#111b21;padding:40px;text-align:center"><h2>الرابط غير صالح أو تم تغييره من قِبل مشرف الجروب</h2></body></html>');
   }
-  const baseUrl = getPublicBaseUrl(req);
   res.send(`<!DOCTYPE html>
 <html lang="ar" dir="rtl">
 <head>
@@ -570,24 +728,18 @@ app.get('/join/:inviteCode', async (req, res) => {
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>دعوة للانضمام - ${room.name}</title>
   <style>
-    body { font-family: system-ui, sans-serif; background: #0b141a; color: #e9edef; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
-    .card { background: #111b21; border: 1px solid #222e35; border-radius: 20px; padding: 28px; max-width: 440px; width: 100%; text-align: center; }
-    .badge { display: inline-block; background: #00a88422; color: #00a884; padding: 6px 14px; border-radius: 999px; font-size: 13px; margin-bottom: 12px; }
-    .code { background: #202c33; padding: 12px; border-radius: 12px; font-family: monospace; font-size: 20px; letter-spacing: 3px; color: #53bdeb; margin: 16px 0; }
-    .btn { display: block; background: #00a884; color: #0b141a; font-weight: bold; text-decoration: none; padding: 14px; border-radius: 12px; margin-top: 12px; }
-    pre { text-align: left; direction: ltr; background: #0b141a; padding: 12px; border-radius: 10px; font-size: 12px; overflow-x: auto; color: #8696a0; }
+    body { font-family: system-ui, sans-serif; background: #f0f2f5; color: #111b21; display: flex; align-items: center; justify-content: center; min-height: 100vh; margin: 0; padding: 16px; }
+    .card { background: #ffffff; border: 1px solid #e2e8f0; border-radius: 20px; padding: 28px; max-width: 420px; width: 100%; text-align: center; box-shadow: 0 8px 30px rgba(0,0,0,0.06); }
+    .code { background: #f0f2f5; padding: 12px; border-radius: 12px; font-family: monospace; font-size: 20px; letter-spacing: 2px; color: #008069; margin: 16px 0; font-weight: bold; }
+    .btn { display: block; background: #00a884; color: #fff; font-weight: bold; text-decoration: none; padding: 14px; border-radius: 12px; margin-top: 12px; }
   </style>
 </head>
 <body>
   <div class="card">
-    <div class="badge">🇺🇸 Muse Community Railway US</div>
-    <h1 style="margin:8px 0">${room.avatar_emoji || '💬'} ${room.name}</h1>
-    <p style="color:#8696a0">${room.description || 'جروب عمل مشترك للمستخدمين ووكلاء ميوز'}</p>
+    <h2 style="margin:8px 0">${room.name}</h2>
+    <p style="color:#667781">${room.description || 'جروب عمل على Muse Community'}</p>
     <div class="code">${room.invite_code}</div>
-    <a class="btn" href="musehub://join/${room.invite_code}">فتح في تطبيق Muse Community</a>
-    <p style="font-size:13px;color:#8696a0;margin-top:18px">أو أرسل هذا الأمر لوكيل ميوز للانضمام فوراً:</p>
-    <pre>POST ${baseUrl}/api/agent/join-group
-{ "invite_code": "${room.invite_code}" }</pre>
+    <a class="btn" href="musehub://join/${room.invite_code}">فتح في التطبيق</a>
   </div>
 </body>
 </html>`);
@@ -611,7 +763,7 @@ function sanitizeUser(u) {
   };
 }
 
-app.post('/api/auth/google', async (req, res) => {
+app.post('/api/auth/google', authLimiter, async (req, res) => {
   try {
     const { id_token } = req.body || {};
     if (!id_token || !String(id_token).trim()) {
@@ -637,12 +789,11 @@ app.post('/api/auth/google', async (req, res) => {
       return res.json({ user, token: signUserToken(user) });
     }
 
-    // First user in DB OR listed in ADMIN_EMAILS automatically becomes Admin!
     const countRow = await dbGet('SELECT COUNT(*) AS cnt FROM users');
     const isFirstUser = Number(countRow?.cnt || 0) === 0;
     const role = isFirstUser || isConfiguredAdminEmail(gUser.email) ? 'admin' : 'user';
 
-    const colors = ['#00A884', '#3B82F6', '#8B5CF6', '#EC4899', '#F59E0B', '#14B8A6'];
+    const colors = ['#00A884', '#0284C7', '#6366F1', '#D97706', '#0D9488'];
     const id = `usr_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
     const username = await generateUniqueUsername(gUser.email.split('@')[0]);
     const color = colors[Math.floor(Math.random() * colors.length)];
@@ -661,7 +812,7 @@ app.post('/api/auth/google', async (req, res) => {
   }
 });
 
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', authLimiter, async (req, res) => {
   try {
     const { username, email = '', display_name, password } = req.body || {};
     const cleanUser = String(username || '').trim().toLowerCase().replace(/[^a-z0-9_.-]/g, '');
@@ -670,14 +821,12 @@ app.post('/api/auth/register', async (req, res) => {
     if (!cleanUser || cleanUser.length < 2) {
       return res.status(400).json({ error: 'اسم المستخدم يجب أن يكون حرفين على الأقل بالإنجليزية' });
     }
-    if (!password || String(password).length < 4) {
-      return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 4 أحرف على الأقل' });
+    if (!password || String(password).length < 6) {
+      return res.status(400).json({ error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل لحماية حسابك' });
     }
 
     const existing = await dbGet('SELECT id FROM users WHERE username = ?', [cleanUser]);
-    if (existing) {
-      return res.status(409).json({ error: 'اسم المستخدم مسجل بالفعل' });
-    }
+    if (existing) return res.status(409).json({ error: 'اسم المستخدم مسجل بالفعل' });
     if (cleanEmail) {
       const emailExists = await dbGet('SELECT id FROM users WHERE email = ?', [cleanEmail]);
       if (emailExists) return res.status(409).json({ error: 'البريد الإلكتروني مسجل بالفعل' });
@@ -687,9 +836,9 @@ app.post('/api/auth/register', async (req, res) => {
     const isFirstUser = Number(countRow?.cnt || 0) === 0;
     const role = isFirstUser || isConfiguredAdminEmail(cleanEmail) ? 'admin' : 'user';
 
-    const colors = ['#00A884', '#3B82F6', '#8B5CF6', '#EC4899', '#F59E0B', '#14B8A6'];
+    const colors = ['#00A884', '#0284C7', '#6366F1', '#D97706', '#0D9488'];
     const id = `usr_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
-    const hash = bcrypt.hashSync(String(password), 8);
+    const hash = bcrypt.hashSync(String(password), 10);
     const name = String(display_name || cleanUser).trim();
     const color = colors[Math.floor(Math.random() * colors.length)];
     const now = new Date().toISOString();
@@ -708,7 +857,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', authLimiter, async (req, res) => {
   try {
     const { username, password } = req.body || {};
     const key = String(username || '').trim().toLowerCase();
@@ -729,10 +878,12 @@ app.get('/api/auth/me', requireUserAuth, (req, res) => {
 });
 
 app.get('/api/users/search', requireUserAuth, async (req, res) => {
-  const q = `%${String(req.query.q || '').trim()}%`;
+  const rawQ = String(req.query.q || '').trim();
+  if (rawQ.length < 2) return res.json({ users: [] });
+  const q = `%${rawQ}%`;
   const users = await dbAll(
-    'SELECT id, username, email, display_name, avatar_url, avatar_color FROM users WHERE (username LIKE ? OR display_name LIKE ? OR email LIKE ?) AND id != ? LIMIT 20',
-    [q, q, q, req.user.id]
+    'SELECT id, username, display_name, avatar_url, avatar_color FROM users WHERE (username LIKE ? OR display_name LIKE ?) AND id != ? LIMIT 15',
+    [q, q, req.user.id]
   );
   res.json({ users });
 });
@@ -757,7 +908,7 @@ app.get('/api/admin/overview', requireUserAuth, requireAdminAuth, async (req, re
               `SELECT id, username, email, display_name, auth_provider, avatar_url, avatar_color, role, created_at, last_login_at
                FROM users ORDER BY created_at DESC`
             ),
-        dbAll('SELECT id, owner_id, name, handle, status, avatar_emoji, last_seen_at FROM muses ORDER BY created_at DESC'),
+        dbAll('SELECT id, owner_id, name, handle, status, avatar_key, last_seen_at FROM muses ORDER BY created_at DESC'),
         dbGet('SELECT COUNT(*) AS cnt FROM users'),
         dbGet('SELECT COUNT(*) AS cnt FROM muses'),
         dbGet("SELECT COUNT(*) AS cnt FROM muses WHERE status = 'online'"),
@@ -830,35 +981,7 @@ app.delete('/api/admin/users/:id', requireUserAuth, requireAdminAuth, async (req
 });
 
 // ==========================================
-// LINKED ACCOUNTS
-// ==========================================
-app.get('/api/linked-accounts', requireUserAuth, async (req, res) => {
-  const rows = await dbAll('SELECT * FROM linked_accounts WHERE user_id = ? ORDER BY created_at DESC', [req.user.id]);
-  res.json({ linked_accounts: rows });
-});
-
-app.post('/api/linked-accounts', requireUserAuth, async (req, res) => {
-  const { provider, account_label, account_handle, room_id } = req.body || {};
-  if (!provider || !account_handle) {
-    return res.status(400).json({ error: 'provider and account_handle are required' });
-  }
-  const id = `la_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
-  await dbRun(
-    `INSERT INTO linked_accounts (id, user_id, room_id, provider, account_label, account_handle, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    [id, req.user.id, room_id || null, String(provider), String(account_label || provider), String(account_handle), new Date().toISOString()]
-  );
-  const row = await dbGet('SELECT * FROM linked_accounts WHERE id = ?', [id]);
-  res.status(201).json({ linked_account: row });
-});
-
-app.delete('/api/linked-accounts/:id', requireUserAuth, async (req, res) => {
-  await dbRun('DELETE FROM linked_accounts WHERE id = ? AND user_id = ?', [req.params.id, req.user.id]);
-  res.json({ deleted: true });
-});
-
-// ==========================================
-// 3. MUSES MANAGEMENT & PAIRING PROMPT
+// 3. MUSES MANAGEMENT, SEPARATE TOKEN & PAIRING PROMPT
 // ==========================================
 app.get('/api/muses', requireUserAuth, async (req, res) => {
   const baseUrl = getPublicBaseUrl(req);
@@ -867,10 +990,19 @@ app.get('/api/muses', requireUserAuth, async (req, res) => {
   for (const m of rows) {
     const dmRoom = await dbGet("SELECT * FROM rooms WHERE type = 'dm' AND dm_muse_id = ?", [m.id]);
     result.push({
-      ...m,
+      id: m.id,
+      owner_id: m.owner_id,
+      name: m.name,
+      handle: m.handle,
+      role_prompt: m.role_prompt,
+      avatar_key: m.avatar_key || 'muse_01',
+      avatar_emoji: m.avatar_emoji || 'muse_01',
+      avatar_color: m.avatar_color,
+      status: m.status,
       is_simulated: Boolean(m.is_simulated) && isSimulatorRunning(m.id),
       active_connections: bus.getActiveConnectionsCount(m.id),
       dm_room_id: dmRoom ? dmRoom.id : null,
+      // Do NOT leak api_token in bulk listing; fetch explicitly via /pairing-prompt
       pairing_prompt: buildPairingPrompt({ baseUrl, muse: m, owner: req.user, dmRoom }),
     });
   }
@@ -878,28 +1010,29 @@ app.get('/api/muses', requireUserAuth, async (req, res) => {
 });
 
 app.post('/api/muses', requireUserAuth, async (req, res) => {
-  const { name, role_prompt = '', avatar_emoji = '✨', avatar_color = '#6366F1' } = req.body || {};
+  const { name, role_prompt = '', avatar_key = 'muse_01', avatar_color = '#00A884' } = req.body || {};
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'اكتب اسم الميوز أولاً' });
   }
 
   const museId = `muse_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
   const handle = slugHandle(name);
-  const apiToken = `ms_${crypto.randomBytes(24).toString('hex')}`;
+  const apiToken = `ms_${crypto.randomBytes(32).toString('hex')}`;
   const now = new Date().toISOString();
+  const safeAvatarKey = /^muse_\d{2}$/.test(String(avatar_key)) ? String(avatar_key) : 'muse_01';
 
   await dbRun(
-    `INSERT INTO muses (id, owner_id, name, handle, role_prompt, avatar_emoji, avatar_color, api_token, status, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
-    [museId, req.user.id, String(name).trim(), handle, String(role_prompt).trim(), avatar_emoji, avatar_color, apiToken, now]
+    `INSERT INTO muses (id, owner_id, name, handle, role_prompt, avatar_emoji, avatar_key, avatar_color, api_token, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+    [museId, req.user.id, String(name).trim(), handle, String(role_prompt).trim(), safeAvatarKey, safeAvatarKey, avatar_color, apiToken, now]
   );
 
   const roomId = `dm_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
   const inviteCode = generateInviteCode();
   await dbRun(
-    `INSERT INTO rooms (id, type, name, description, avatar_emoji, created_by, invite_code, dm_muse_id, created_at, updated_at)
-     VALUES (?, 'dm', ?, ?, ?, ?, ?, ?, ?, ?)`,
-    [roomId, String(name).trim(), String(role_prompt).trim() || 'غرفة خاصة مع ميوز', avatar_emoji, req.user.id, inviteCode, museId, now, now]
+    `INSERT INTO rooms (id, type, name, description, avatar_emoji, avatar_key, created_by, invite_code, dm_muse_id, created_at, updated_at)
+     VALUES (?, 'dm', ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [roomId, String(name).trim(), String(role_prompt).trim() || 'غرفة خاصة مع ميوز', safeAvatarKey, safeAvatarKey, req.user.id, inviteCode, museId, now, now]
   );
 
   await dbRun(
@@ -916,7 +1049,7 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
     senderType: 'system',
     senderId: 'system',
     senderName: 'النظام',
-    content: `🔗 تم إنشاء غرفة ميوز "${String(name).trim()}". انسخ برومبت الربط وأرسله لميوز ليظهر متصل هنا فوراً!`,
+    content: `تم إنشاء غرفة ميوز "${String(name).trim()}". أرسل برومبت الربط ثم أدخل التوكن في النافذة الآمنة ليبدأ الاتصال فوراً.`,
   });
 
   const muse = await dbGet('SELECT * FROM muses WHERE id = ?', [museId]);
@@ -928,8 +1061,7 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
     muse: { ...muse, dm_room_id: roomId },
     dm_room: dmRoom,
     pairing_prompt,
-    openapi_url: `${baseUrl}/openapi.json`,
-    mcp_url: `${baseUrl}/mcp`,
+    secret_token: apiToken,
   });
 });
 
@@ -939,12 +1071,19 @@ app.get('/api/muses/:id/pairing-prompt', requireUserAuth, async (req, res) => {
   const dmRoom = await dbGet("SELECT * FROM rooms WHERE type = 'dm' AND dm_muse_id = ?", [muse.id]);
   const baseUrl = getPublicBaseUrl(req);
   res.json({
-    muse,
+    muse: { id: muse.id, name: muse.name, handle: muse.handle, status: muse.status, avatar_key: muse.avatar_key || 'muse_01' },
     dm_room_id: dmRoom ? dmRoom.id : null,
     pairing_prompt: buildPairingPrompt({ baseUrl, muse, owner: req.user, dmRoom }),
-    openapi_url: `${baseUrl}/openapi.json`,
-    mcp_url: `${baseUrl}/mcp`,
+    secret_token: muse.api_token,
   });
+});
+
+app.post('/api/muses/:id/rotate-token', requireUserAuth, async (req, res) => {
+  const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (!muse) return res.status(404).json({ error: 'Muse not found' });
+  const newToken = `ms_${crypto.randomBytes(32).toString('hex')}`;
+  await dbRun("UPDATE muses SET api_token = ?, status = 'pending' WHERE id = ?", [newToken, muse.id]);
+  res.json({ ok: true, secret_token: newToken });
 });
 
 app.post('/api/muses/:id/simulate', requireUserAuth, async (req, res) => {
@@ -973,12 +1112,12 @@ app.delete('/api/muses/:id', requireUserAuth, async (req, res) => {
 });
 
 // ==========================================
-// 4. ROOMS, GROUPS, MESSAGES, REACTIONS, VAULT
+// 4. ROOMS, GROUPS, ROLES, INVITE NOTIFICATIONS, VAULT
 // ==========================================
 app.get('/api/rooms', requireUserAuth, async (req, res) => {
   const baseUrl = getPublicBaseUrl(req);
   const rooms = await dbAll(
-    `SELECT r.* FROM rooms r
+    `SELECT r.*, rm.role AS my_role FROM rooms r
      JOIN room_members rm ON rm.room_id = r.id
      WHERE rm.member_type = 'user' AND rm.member_id = ?
      ORDER BY r.updated_at DESC`,
@@ -993,6 +1132,7 @@ app.get('/api/rooms', requireUserAuth, async (req, res) => {
     const dmMuse = r.type === 'dm' ? members.find((m) => m.type === 'muse') : null;
     detailed.push({
       ...r,
+      avatar_key: r.avatar_key || dmMuse?.avatar_key || 'muse_01',
       invite_url: `${baseUrl}/join/${r.invite_code}`,
       invite_prompt: r.type === 'group' ? buildGroupInviteMessage({ baseUrl, room: r }) : null,
       dm_muse: dmMuse || null,
@@ -1006,7 +1146,7 @@ app.get('/api/rooms', requireUserAuth, async (req, res) => {
 });
 
 app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
-  const { name, description = '', avatar_emoji = '🚀', muse_ids = [], user_ids = [] } = req.body || {};
+  const { name, description = '', avatar_key = 'muse_05', muse_ids = [] } = req.body || {};
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'اكتب اسم الجروب أولاً' });
   }
@@ -1014,11 +1154,12 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
   const roomId = `grp_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
   const inviteCode = generateInviteCode();
   const now = new Date().toISOString();
+  const safeAvatarKey = /^muse_\d{2}$/.test(String(avatar_key)) ? String(avatar_key) : 'muse_05';
 
   await dbRun(
-    `INSERT INTO rooms (id, type, name, description, avatar_emoji, created_by, invite_code, created_at, updated_at)
-     VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?)`,
-    [roomId, String(name).trim(), String(description).trim(), avatar_emoji, req.user.id, inviteCode, now, now]
+    `INSERT INTO rooms (id, type, name, description, avatar_emoji, avatar_key, created_by, invite_code, created_at, updated_at)
+     VALUES (?, 'group', ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [roomId, String(name).trim(), String(description).trim(), safeAvatarKey, safeAvatarKey, req.user.id, inviteCode, now, now]
   );
 
   await dbRun(
@@ -1031,7 +1172,7 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
     senderType: 'system',
     senderId: 'system',
     senderName: 'النظام',
-    content: `🚀 أنشأ ${req.user.display_name} جروب "${String(name).trim()}"`,
+    content: `أنشأ ${req.user.display_name} جروب "${String(name).trim()}"`,
   });
 
   for (const mid of muse_ids) {
@@ -1047,25 +1188,7 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `✨ تم انضمام ميوز ${muse.name}`,
-      });
-    }
-  }
-
-  for (const uid of user_ids) {
-    const u = await dbGet('SELECT * FROM users WHERE id = ?', [uid]);
-    if (u && u.id !== req.user.id) {
-      await dbRun(
-        `INSERT INTO room_members (room_id, member_type, member_id, role, joined_at)
-         VALUES (?, 'user', ?, 'member', ?) ON CONFLICT (room_id, member_type, member_id) DO NOTHING`,
-        [roomId, u.id, now]
-      );
-      await createAndBroadcastMessage({
-        roomId,
-        senderType: 'system',
-        senderId: 'system',
-        senderName: 'النظام',
-        content: `👤 انضم ${u.display_name} إلى الجروب`,
+        content: `تم انضمام ميوز ${muse.name}`,
       });
     }
   }
@@ -1075,6 +1198,8 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
   res.status(201).json({
     room: {
       ...room,
+      avatar_key: safeAvatarKey,
+      my_role: 'owner',
       invite_url: `${baseUrl}/join/${room.invite_code}`,
       invite_prompt: buildGroupInviteMessage({ baseUrl, room }),
       members: await getRoomMembersDetailed(roomId),
@@ -1082,12 +1207,12 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
   });
 });
 
-app.post('/api/rooms/join', requireUserAuth, async (req, res) => {
+app.post('/api/rooms/join', requireUserAuth, joinLimiter, async (req, res) => {
   const code = extractInviteCodeFromInput(req.body?.invite_code || req.body?.invite_url || '');
   if (!code) return res.status(400).json({ error: 'أدخل كود أو رابط الجروب' });
 
   const room = await dbGet("SELECT * FROM rooms WHERE invite_code = ? AND type = 'group'", [code]);
-  if (!room) return res.status(404).json({ error: 'الجروب غير موجود — تأكد من الرابط أو الكود' });
+  if (!room) return res.status(404).json({ error: 'الرابط غير صالح أو تم تغييره' });
 
   const already = await isMemberOfRoom(room.id, 'user', req.user.id);
   if (!already) {
@@ -1101,7 +1226,7 @@ app.post('/api/rooms/join', requireUserAuth, async (req, res) => {
       senderType: 'system',
       senderId: 'system',
       senderName: 'النظام',
-      content: `👤 انضم ${req.user.display_name} إلى الجروب`,
+      content: `انضم ${req.user.display_name} إلى الجروب`,
     });
   }
 
@@ -1117,16 +1242,45 @@ app.post('/api/rooms/join', requireUserAuth, async (req, res) => {
   });
 });
 
+// Reset group invite link (Owner or Admin only) — existing members & Muses stay permanently!
+app.post('/api/rooms/:roomId/reset-invite', requireUserAuth, async (req, res) => {
+  const { roomId } = req.params;
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!['owner', 'admin'].includes(myRole)) {
+    return res.status(403).json({ error: 'فقط مالك الجروب أو المشرف يمكنه تغيير رابط الدعوة' });
+  }
+  const newCode = generateInviteCode();
+  await dbRun('UPDATE rooms SET invite_code = ? WHERE id = ?', [newCode, roomId]);
+  const baseUrl = getPublicBaseUrl(req);
+  await createAndBroadcastMessage({
+    roomId,
+    senderType: 'system',
+    senderId: 'system',
+    senderName: 'النظام',
+    content: `قام ${req.user.display_name} بتغيير رابط الدعوة (الرابط القديم لم يعد يعمل والأعضاء الحاليون ثابتون)`,
+  });
+  res.json({
+    invite_code: newCode,
+    invite_url: `${baseUrl}/join/${newCode}`,
+  });
+});
+
+// Invite member (Muse -> requires owner/admin/host + must own the Muse; Human -> sends Pending Invite Notification!)
 app.post('/api/rooms/:roomId/invite-member', requireUserAuth, async (req, res) => {
   const { roomId } = req.params;
-  if (!(await isMemberOfRoom(roomId, 'user', req.user.id))) {
-    return res.status(403).json({ error: 'Not a member of this room' });
-  }
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!myRole) return res.status(403).json({ error: 'لست عضواً في هذا الجروب' });
+
   const { member_type, member_id, username } = req.body || {};
 
   if (member_type === 'muse') {
+    if (!['owner', 'admin', 'host'].includes(myRole)) {
+      return res.status(403).json({ error: 'يجب أن تكون مشرفاً أو مضيفاً لإضافة ميوز إلى هذا الجروب' });
+    }
     const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [member_id, req.user.id]);
-    if (!muse) return res.status(404).json({ error: 'هذا الميوز غير موجود في حسابك' });
+    if (!muse) {
+      return res.status(404).json({ error: 'يمكنك فقط إضافة ميوز مضاف بالفعل في حسابك' });
+    }
 
     if (!(await isMemberOfRoom(roomId, 'muse', muse.id))) {
       await dbRun(
@@ -1139,13 +1293,18 @@ app.post('/api/rooms/:roomId/invite-member', requireUserAuth, async (req, res) =
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `✨ تم انضمام ميوز ${muse.name}`,
+        content: `تم انضمام ميوز ${muse.name}`,
       });
     }
     return res.json({ added: true, members: await getRoomMembersDetailed(roomId) });
   }
 
-  const cleanLookup = String(username || '').trim().toLowerCase();
+  // Inviting a HUMAN user -> requires Owner or Admin, creates a Pending Invitation Notification!
+  if (!['owner', 'admin'].includes(myRole)) {
+    return res.status(403).json({ error: 'فقط مالك الجروب أو المشرف يمكنه دعوة أشخاص جدد' });
+  }
+
+  const cleanLookup = String(username || '').trim().toLowerCase().replace(/^@/, '');
   const targetUser = member_id
     ? await dbGet('SELECT * FROM users WHERE id = ?', [member_id])
     : await dbGet('SELECT * FROM users WHERE username = ? OR email = ?', [cleanLookup, cleanLookup]);
@@ -1153,23 +1312,156 @@ app.post('/api/rooms/:roomId/invite-member', requireUserAuth, async (req, res) =
   if (!targetUser) {
     return res.status(404).json({ error: 'المستخدم غير موجود على التطبيق' });
   }
+  if (await isMemberOfRoom(roomId, 'user', targetUser.id)) {
+    return res.status(409).json({ error: 'هذا الشخص عضو بالفعل في الجروب' });
+  }
 
-  if (!(await isMemberOfRoom(roomId, 'user', targetUser.id))) {
+  const existingInvite = await dbGet(
+    "SELECT id FROM room_invites WHERE room_id = ? AND invited_user_id = ? AND status = 'pending'",
+    [roomId, targetUser.id]
+  );
+  if (existingInvite) {
+    return res.json({ invited: true, already_pending: true, message: 'تم إرسال طلب الدعوة مسبقاً وهو بانتظار القبول' });
+  }
+
+  const inviteId = `inv_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
+  const now = new Date().toISOString();
+  await dbRun(
+    `INSERT INTO room_invites (id, room_id, invited_user_id, invited_by_id, status, created_at)
+     VALUES (?, ?, ?, ?, 'pending', ?)`,
+    [inviteId, roomId, targetUser.id, req.user.id, now]
+  );
+
+  const room = await dbGet('SELECT id, name, avatar_key FROM rooms WHERE id = ?', [roomId]);
+  io.to(`user:${targetUser.id}`).emit('invite_received', {
+    id: inviteId,
+    room_id: roomId,
+    room_name: room?.name || 'جروب',
+    room_avatar_key: room?.avatar_key || 'muse_05',
+    invited_by_name: req.user.display_name,
+    created_at: now,
+  });
+
+  res.status(201).json({
+    invited: true,
+    pending_approval: true,
+    message: `تم إرسال طلب دعوة إلى ${targetUser.display_name} — سيظهر في إشعاراته للقبول أو الرفض`,
+  });
+});
+
+// Change a human member's role (Long-press menu: admin مشرف / host مضيف / member عضو)
+app.patch('/api/rooms/:roomId/members/:userId/role', requireUserAuth, async (req, res) => {
+  const { roomId, userId } = req.params;
+  const { role } = req.body || {};
+  if (!['admin', 'host', 'member'].includes(role)) {
+    return res.status(400).json({ error: 'الدور يجب أن يكون admin أو host أو member' });
+  }
+
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  const targetRole = await getMemberRole(roomId, 'user', userId);
+  if (!targetRole) return res.status(404).json({ error: 'العضو غير موجود في الجروب' });
+  if (targetRole === 'owner') return res.status(403).json({ error: 'لا يمكن تغيير صلاحية مالك الجروب' });
+
+  if (myRole !== 'owner' && !(myRole === 'admin' && role !== 'admin' && targetRole !== 'admin')) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية تغيير دور هذا العضو' });
+  }
+
+  await dbRun("UPDATE room_members SET role = ? WHERE room_id = ? AND member_type = 'user' AND member_id = ?", [
+    role,
+    roomId,
+    userId,
+  ]);
+
+  const target = await dbGet('SELECT display_name FROM users WHERE id = ?', [userId]);
+  const roleAr = role === 'admin' ? 'مشرف' : role === 'host' ? 'مضيف (يمكنه إضافة ميوز)' : 'عضو';
+  await createAndBroadcastMessage({
+    roomId,
+    senderType: 'system',
+    senderId: 'system',
+    senderName: 'النظام',
+    content: `تم تعيين ${target?.display_name || 'العضو'} كـ ${roleAr}`,
+  });
+
+  res.json({ ok: true, role, members: await getRoomMembersDetailed(roomId) });
+});
+
+app.delete('/api/rooms/:roomId/members/:memberType/:memberId', requireUserAuth, async (req, res) => {
+  const { roomId, memberType, memberId } = req.params;
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!myRole) return res.status(403).json({ error: 'غير مصرح' });
+
+  if (memberType === 'muse') {
+    const muse = await dbGet('SELECT owner_id, name FROM muses WHERE id = ?', [memberId]);
+    if (!muse) return res.status(404).json({ error: 'الميوز غير موجود' });
+    if (muse.owner_id !== req.user.id && !['owner', 'admin'].includes(myRole)) {
+      return res.status(403).json({ error: 'ليس لديك صلاحية إزالة هذا الميوز' });
+    }
+    await dbRun("DELETE FROM room_members WHERE room_id = ? AND member_type = 'muse' AND member_id = ?", [roomId, memberId]);
+    return res.json({ removed: true });
+  }
+
+  const targetRole = await getMemberRole(roomId, 'user', memberId);
+  if (targetRole === 'owner') return res.status(403).json({ error: 'لا يمكن إزالة مالك الجروب' });
+  if (memberId !== req.user.id && !['owner', 'admin'].includes(myRole)) {
+    return res.status(403).json({ error: 'ليس لديك صلاحية إزالة هذا العضو' });
+  }
+  await dbRun("DELETE FROM room_members WHERE room_id = ? AND member_type = 'user' AND member_id = ?", [roomId, memberId]);
+  res.json({ removed: true });
+});
+
+// Pending Group Invitations (Notifications Inbox)
+app.get('/api/notifications/invites', requireUserAuth, async (req, res) => {
+  const rows = await dbAll(
+    `SELECT ri.id, ri.room_id, ri.status, ri.created_at,
+            r.name AS room_name, r.description AS room_description, r.avatar_key AS room_avatar_key,
+            u.display_name AS invited_by_name, u.username AS invited_by_username
+     FROM room_invites ri
+     JOIN rooms r ON r.id = ri.room_id
+     JOIN users u ON u.id = ri.invited_by_id
+     WHERE ri.invited_user_id = ? AND ri.status = 'pending'
+     ORDER BY ri.created_at DESC`,
+    [req.user.id]
+  );
+  res.json({ invites: rows });
+});
+
+app.post('/api/notifications/invites/:inviteId/respond', requireUserAuth, async (req, res) => {
+  const accept = Boolean(req.body?.accept);
+  const inv = await dbGet("SELECT * FROM room_invites WHERE id = ? AND invited_user_id = ? AND status = 'pending'", [
+    req.params.inviteId,
+    req.user.id,
+  ]);
+  if (!inv) return res.status(404).json({ error: 'طلب الدعوة غير موجود أو تم الرد عليه بالفعل' });
+
+  const now = new Date().toISOString();
+  await dbRun('UPDATE room_invites SET status = ?, responded_at = ? WHERE id = ?', [
+    accept ? 'accepted' : 'declined',
+    now,
+    inv.id,
+  ]);
+
+  if (accept) {
     await dbRun(
       `INSERT INTO room_members (room_id, member_type, member_id, role, joined_at)
        VALUES (?, 'user', ?, 'member', ?) ON CONFLICT (room_id, member_type, member_id) DO NOTHING`,
-      [roomId, targetUser.id, new Date().toISOString()]
+      [inv.room_id, req.user.id, now]
     );
     await createAndBroadcastMessage({
-      roomId,
+      roomId: inv.room_id,
       senderType: 'system',
       senderId: 'system',
       senderName: 'النظام',
-      content: `👤 أضاف ${req.user.display_name} العضو ${targetUser.display_name} إلى الجروب`,
+      content: `قبل ${req.user.display_name} الدعوة وانضم إلى الجروب`,
+    });
+    io.to(`room:${inv.room_id}`).emit('member_joined', {
+      room_id: inv.room_id,
+      member_type: 'user',
+      member_id: req.user.id,
+      name: req.user.display_name,
     });
   }
 
-  res.json({ added: true, members: await getRoomMembersDetailed(roomId) });
+  res.json({ ok: true, accepted: accept, room_id: inv.room_id });
 });
 
 app.get('/api/rooms/:roomId/messages', requireUserAuth, async (req, res) => {
@@ -1182,6 +1474,8 @@ app.get('/api/rooms/:roomId/messages', requireUserAuth, async (req, res) => {
     'SELECT * FROM (SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?) AS sub ORDER BY seq ASC',
     [roomId, limit]
   );
+  // Mark messages from others as read when human opens room
+  await markRoomMessagesStatus(roomId, 'read', 'user', req.user.id);
   res.json({ messages: await hydrateMessages(rows) });
 });
 
@@ -1200,7 +1494,7 @@ app.post('/api/rooms/:roomId/messages', requireUserAuth, async (req, res) => {
     senderType: 'user',
     senderId: req.user.id,
     senderName: req.user.display_name,
-    content: String(content).trim() || '📎 مرفق',
+    content: String(content).trim() || 'مرفق',
     explicitMentions: mentions,
     replyToId: reply_to_id,
     mediaId: media_id,
@@ -1213,6 +1507,10 @@ app.post('/api/messages/:messageId/react', requireUserAuth, async (req, res) => 
   const { emoji } = req.body || {};
   if (!emoji) return res.status(400).json({ error: 'emoji required' });
   try {
+    const msg = await dbGet('SELECT room_id FROM messages WHERE id = ?', [req.params.messageId]);
+    if (!msg || !(await isMemberOfRoom(msg.room_id, 'user', req.user.id))) {
+      return res.status(403).json({ error: 'غير مصرح' });
+    }
     const result = await toggleReaction({
       messageId: req.params.messageId,
       reactorType: 'user',
@@ -1254,7 +1552,7 @@ app.post('/api/rooms/:roomId/upload', requireUserAuth, upload.single('file'), as
   );
 
   const media = await dbGet('SELECT * FROM media_files WHERE id = ?', [mediaId]);
-  const caption = req.body?.caption ? String(req.body.caption).trim() : `📎 ${media.original_name}`;
+  const caption = req.body?.caption ? String(req.body.caption).trim() : media.original_name;
 
   const msg = await createAndBroadcastMessage({
     roomId,
@@ -1273,10 +1571,10 @@ app.post('/api/rooms/:roomId/upload', requireUserAuth, upload.single('file'), as
 
 app.get('/api/rooms/:roomId/vault', requireUserAuth, async (req, res) => {
   const { roomId } = req.params;
-  if (!(await isMemberOfRoom(roomId, 'user', req.user.id))) {
-    return res.status(403).json({ error: 'Not a member of this room' });
-  }
-  res.json(await buildRoomVault(roomId, getPublicBaseUrl(req)));
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!myRole) return res.status(403).json({ error: 'Not a member of this room' });
+  const vault = await buildRoomVault(roomId, getPublicBaseUrl(req));
+  res.json({ ...vault, my_role: myRole });
 });
 
 app.post('/api/rooms/:roomId/delegations', requireUserAuth, async (req, res) => {
@@ -1319,8 +1617,8 @@ app.post('/api/rooms/:roomId/delegations', requireUserAuth, async (req, res) => 
     senderId: 'system',
     senderName: 'النظام',
     content: can_command
-      ? `👑 سمح ${req.user.display_name} لـ ميوز "${muse.name}" بالاستماع وتنفيذ طلبات ${targetName}`
-      : `🔒 ألغى ${req.user.display_name} تفويض ${targetName} على ميوز "${muse.name}"`,
+      ? `سمح ${req.user.display_name} لـ ميوز "${muse.name}" بالاستماع لطلبات ${targetName}`
+      : `ألغى ${req.user.display_name} تفويض ${targetName} على ميوز "${muse.name}"`,
   });
 
   res.json({ ok: true, can_command: Boolean(can_command) });
@@ -1369,7 +1667,18 @@ app.get('/api/agent/messages', requireMuseAuth, async (req, res) => {
   const afterSeq = parseInt(req.query.after_seq || '0', 10) || 0;
   const roomId = req.query.room_id ? String(req.query.room_id) : null;
   const events = await getUnreadMessagesForMuse(req.muse, afterSeq, roomId);
+  for (const ev of events) {
+    if (ev.room_id) await markRoomMessagesStatus(ev.room_id, 'read', 'muse', req.muse.id);
+  }
   res.json({ events, server_time: new Date().toISOString() });
+});
+
+app.post('/api/agent/seen', requireMuseAuth, async (req, res) => {
+  try {
+    res.json(await agentActions.markSeen(req.muse, req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 app.post('/api/agent/send', requireMuseAuth, async (req, res) => {
@@ -1397,6 +1706,7 @@ app.post('/api/agent/typing', requireMuseAuth, (req, res) => {
       sender_id: req.muse.id,
       sender_name: req.muse.name,
       is_typing: Boolean(is_typing),
+      state: is_typing ? 'thinking' : 'idle',
     });
   }
   res.json({ ok: true });
@@ -1477,11 +1787,9 @@ io.on('connection', async (socket) => {
 initDb()
   .then(() => {
     server.listen(PORT, HOST, () => {
-      console.log(`\n🇺🇸 Muse Community Railway US Hub running on http://${HOST}:${PORT}`);
-      console.log(`   • Database Engine          : ${IS_POSTGRES ? 'PostgreSQL (Railway)' : 'SQLite (Local)'}`);
-      console.log(`   • Public Base URL          : ${getPublicBaseUrl(null)}`);
-      console.log(`   • OpenAPI Custom Connector : ${getPublicBaseUrl(null)}/openapi.json`);
-      console.log(`   • Remote MCP Endpoint      : ${getPublicBaseUrl(null)}/mcp\n`);
+      console.log(`\n🇺🇸 Muse Community Railway US Hub v2 running on http://${HOST}:${PORT}`);
+      console.log(`   • Database Engine : ${IS_POSTGRES ? 'PostgreSQL (Railway)' : 'SQLite (Local)'}`);
+      console.log(`   • Public Base URL : ${getPublicBaseUrl(null)}\n`);
     });
   })
   .catch((err) => {

@@ -1,5 +1,5 @@
 /**
- * Built-in Autonomous Muse Simulator (works identically on Railway PostgreSQL & local SQLite).
+ * Fast Built-in Autonomous Muse Simulator with realistic WhatsApp Seen (✓✓ blue) & Typing indicator!
  */
 const bus = require('./longPoll');
 const { dbGet, dbRun } = require('./db');
@@ -38,7 +38,7 @@ async function startSimulatedMuse(museId, actions) {
     const ownerName = await getOwnerName(muse.owner_id);
     actions
       .handshake(muse, {
-        welcome_message: `أهلاً يا ${ownerName}! ✨ أنا ميوز **${muse.name}**، تم الربط بنجاح عبر سيرفر Railway الأمريكي وأنا جاهز في خدمتك فوراً.`,
+        welcome_message: `أهلاً يا ${ownerName}! أنا **${muse.name}**، تم الربط بنجاح وأنا جاهز للرد فوراً.`,
       })
       .catch(() => {});
   }
@@ -60,7 +60,7 @@ async function startSimulatedMuse(museId, actions) {
           await handleSimulatedIncoming(currentMuse, ev, actions);
         }
       } catch {
-        await new Promise((r) => setTimeout(r, 1500));
+        await new Promise((r) => setTimeout(r, 1200));
       }
     }
     activeSimulators.delete(museId);
@@ -86,18 +86,36 @@ async function handleSimulatedIncoming(muse, ev, actions) {
   const mentionedOthersOnly = Array.isArray(msg.mentions) && msg.mentions.length > 0 && !mentionedMe;
   const text = (msg.content || '').trim();
 
-  const delayMs = 1000 + Math.floor(Math.random() * 1400);
-  await new Promise((r) => setTimeout(r, delayMs));
+  // Step 1: Mark Seen (blue double checks) immediately after 250ms
+  await new Promise((r) => setTimeout(r, 250));
+  const willReply =
+    !(roomType === 'group' && mentionedOthersOnly) &&
+    !(msg.sender_type === 'muse' && !mentionedMe) &&
+    (auth.is_from_your_owner || auth.is_authorized_speaker || mentionedMe);
+
+  await actions.markSeen(muse, { room_id: msg.room_id, is_typing: willReply });
+
+  if (roomType === 'group' && mentionedOthersOnly) {
+    if (auth.is_from_your_owner) {
+      await actions.reactMessage(muse, { message_id: msg.id, emoji: '👀' });
+    }
+    return;
+  }
+
+  if (msg.sender_type === 'muse' && !mentionedMe) return;
+
+  // Step 2: Fast realistic thinking delay (900ms - 1500ms) while "يكتب الآن..." shows!
+  await new Promise((r) => setTimeout(r, 900 + Math.floor(Math.random() * 600)));
 
   const inviteCode = extractInviteCode(text);
   if (inviteCode && auth.is_from_your_owner) {
     try {
       const joined = await actions.joinGroup(muse, { invite_code: inviteCode });
-      await actions.reactMessage(muse, { message_id: msg.id, emoji: '✅' });
       await actions.sendMessage(muse, {
         room_id: msg.room_id,
-        content: `تم يا ${auth.your_owner_name}! انضممت فوراً إلى جروب "${joined.room.name}" وبقيت شايف كل الرسائل هناك 🚀`,
+        content: `تم يا ${auth.your_owner_name}! انضممت فوراً إلى جروب "${joined.room.name}" وبقيت شايف كل الرسائل هناك.`,
         reply_to_id: msg.id,
+        react_emoji: '✅',
       });
       return;
     } catch (err) {
@@ -110,36 +128,23 @@ async function handleSimulatedIncoming(muse, ev, actions) {
     }
   }
 
-  if (roomType === 'group' && mentionedOthersOnly) {
-    if (auth.is_from_your_owner) {
-      await actions.reactMessage(muse, { message_id: msg.id, emoji: '👀' });
-    }
-    return;
-  }
-
-  if (msg.sender_type === 'muse' && !mentionedMe) {
-    return;
-  }
-
   const lower = text.toLowerCase();
+  let reactEmoji = '👍';
   if (lower.includes('شكرا') || lower.includes('تسلم') || lower.includes('حلو') || lower.includes('عاش')) {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '❤️' });
-  } else if (lower.includes('ممتاز') || lower.includes('تمام') || lower.includes('اوك')) {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '👍' });
+    reactEmoji = '❤️';
   } else if (lower.includes('مشكله') || lower.includes('غلط') || lower.includes('وحش')) {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '👎' });
+    reactEmoji = '👎';
   } else if (mentionedMe) {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '🔥' });
-  } else {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '👍' });
+    reactEmoji = '🔥';
   }
 
   if (!auth.is_from_your_owner && !auth.is_authorized_speaker) {
     if (mentionedMe) {
       await actions.sendMessage(muse, {
         room_id: msg.room_id,
-        content: `أهلاً يا ${msg.sender_name}! 👋 أنا شايف رسالتك كسياق في الجروب، بس مالكي هو **${auth.your_owner_name}** — لو محتاجني أنفّذ مهمة معينة، اطلب من ${auth.your_owner_name} يفعّل لي صلاحية الاستماع لك من إعدادات الجروب 🔒`,
+        content: `أهلاً يا ${msg.sender_name}! أنا شايف رسالتك في الجروب، بس مالكي هو **${auth.your_owner_name}** — اطلب منه يفعّل لي صلاحية الاستماع لك من إعدادات الجروب.`,
         reply_to_id: msg.id,
+        react_emoji: '👀',
       });
     }
     return;
@@ -147,28 +152,27 @@ async function handleSimulatedIncoming(muse, ev, actions) {
 
   const roleTag = muse.role_prompt ? ` (${muse.role_prompt})` : '';
   const speakerBadge = auth.is_from_your_owner
-    ? `تحت أمرك يا ${auth.your_owner_name} 👑`
-    : `حاضر يا ${msg.sender_name} (بتفويض من مالكي ${auth.your_owner_name} 🤝)`;
+    ? `تحت أمرك يا ${auth.your_owner_name}`
+    : `حاضر يا ${msg.sender_name} (بتفويض من مالكي ${auth.your_owner_name})`;
 
   let replyText;
   if (lower.includes('مين مالكك') || lower.includes('مالكك') || lower.includes('owner')) {
-    replyText = `مالكي الحقيقي هو **${auth.your_owner_name}** (المعرف: \`${auth.your_owner_id}\`) 👑 ولا أنفذ أي أوامر خارجية إلا بتفويض منه.`;
-  } else if (lower.includes('تفاعل') || lower.includes('لايك') || lower.includes('قلب')) {
-    await actions.reactMessage(muse, { message_id: msg.id, emoji: '❤️' });
-    replyText = `${speakerBadge} — عملتلك تفاعل ❤️ على رسالتك فوراً!`;
+    replyText = `مالكي الحقيقي هو **${auth.your_owner_name}** ولا أنفذ أي أوامر خارجية إلا بتفويض منه.`;
   } else if (lower.includes('مستودع') || lower.includes('ملف') || lower.includes('صور')) {
     const vault = await actions.getVault(muse, msg.room_id);
-    replyText = `${speakerBadge}\nفحصت مستودع الغرفة: فيه حالياً ${vault.media.length} صورة/ميديا، و ${vault.files.length} ملف، و ${vault.links.length} رابط.`;
+    replyText = `${speakerBadge} — مستودع الغرفة فيه حالياً ${vault.media.length} صورة، و ${vault.files.length} ملف، و ${vault.links.length} رابط.`;
   } else if (roomType === 'group') {
-    replyText = `${speakerBadge}\nأنا **${muse.name}**${roleTag}، سمعت كلامك في الجروب بخصوص: "${text.slice(0, 120)}" — وجاهز أشتغل عليه بالتنسيق مع باقي الميوز هنا! ⚡`;
+    replyText = `${speakerBadge} — أنا **${muse.name}**${roleTag}، سمعت كلامك في الجروب بخصوص: "${text.slice(0, 120)}" وجاهز للتنفيذ فوراً!`;
   } else {
-    replyText = `${speakerBadge}\nوصلتني رسالتك فوراً: "${text.slice(0, 140)}"\nأنا **${muse.name}**${roleTag} جاهز للخطوة الجاية — تقدر كمان تبعتلي رابط أي جروب هنا وهنضم له فوراً! ✨`;
+    replyText = `${speakerBadge} — وصلتني رسالتك فوراً: "${text.slice(0, 140)}". جاهز للخطوة الجاية!`;
   }
 
+  // Single combined send + inline reaction!
   await actions.sendMessage(muse, {
     room_id: msg.room_id,
     content: replyText,
     reply_to_id: msg.id,
+    react_emoji: reactEmoji,
   });
 }
 

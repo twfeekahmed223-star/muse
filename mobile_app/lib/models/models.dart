@@ -3,10 +3,10 @@ class AppUser {
   final String username;
   final String email;
   final String displayName;
-  final String authProvider; // google | password
+  final String authProvider;
   final String avatarUrl;
   final String avatarColor;
-  final String role; // admin | user
+  final String role;
   final String createdAt;
   final String lastLoginAt;
 
@@ -63,7 +63,7 @@ class AdminStats {
         onlineMuses: j['online_muses'] ?? 0,
         totalGroups: j['total_groups'] ?? 0,
         totalMessages: j['total_messages'] ?? 0,
-        databaseEngine: j['database_engine'] ?? 'SQLite',
+        databaseEngine: j['database_engine'] ?? 'PostgreSQL',
       );
 }
 
@@ -88,17 +88,50 @@ class AdminUserRecord {
       );
 }
 
+class PendingInvite {
+  final String id;
+  final String roomId;
+  final String roomName;
+  final String roomDescription;
+  final String roomAvatarKey;
+  final String invitedByName;
+  final String invitedByUsername;
+  final String createdAt;
+
+  PendingInvite({
+    required this.id,
+    required this.roomId,
+    required this.roomName,
+    required this.roomDescription,
+    required this.roomAvatarKey,
+    required this.invitedByName,
+    required this.invitedByUsername,
+    required this.createdAt,
+  });
+
+  factory PendingInvite.fromJson(Map<String, dynamic> j) => PendingInvite(
+        id: j['id'] ?? '',
+        roomId: j['room_id'] ?? '',
+        roomName: j['room_name'] ?? 'جروب',
+        roomDescription: j['room_description'] ?? '',
+        roomAvatarKey: j['room_avatar_key'] ?? 'muse_05',
+        invitedByName: j['invited_by_name'] ?? '',
+        invitedByUsername: j['invited_by_username'] ?? '',
+        createdAt: j['created_at'] ?? '',
+      );
+}
+
 class RoomMember {
   final String type; // user | muse
   final String id;
   final String name;
   final String handle;
-  final String role;
+  final String role; // owner | admin | host | member | muse
   final String? ownerId;
   final String? ownerName;
   final String status;
-  final String avatarEmoji;
-  final String avatarColor;
+  final String avatarKey;
+  final String avatarUrl;
   final String rolePrompt;
   final bool isSimulated;
 
@@ -111,14 +144,29 @@ class RoomMember {
     this.ownerId,
     this.ownerName,
     this.status = 'offline',
-    this.avatarEmoji = '✨',
-    this.avatarColor = '#6366F1',
+    this.avatarKey = 'muse_01',
+    this.avatarUrl = '',
     this.rolePrompt = '',
     this.isSimulated = false,
   });
 
   bool get isMuse => type == 'muse';
   bool get isOnline => status == 'online';
+
+  String get roleLabelAr {
+    switch (role) {
+      case 'owner':
+        return 'مالك الجروب';
+      case 'admin':
+        return 'مشرف';
+      case 'host':
+        return 'مضيف';
+      case 'muse':
+        return 'ميوز AI';
+      default:
+        return 'عضو';
+    }
+  }
 
   factory RoomMember.fromJson(Map<String, dynamic> j) => RoomMember(
         type: j['type'] ?? 'user',
@@ -129,8 +177,8 @@ class RoomMember {
         ownerId: j['owner_id'],
         ownerName: j['owner_name'],
         status: j['status'] ?? 'offline',
-        avatarEmoji: j['avatar_emoji'] ?? '✨',
-        avatarColor: j['avatar_color'] ?? '#6366F1',
+        avatarKey: j['avatar_key'] ?? 'muse_01',
+        avatarUrl: j['avatar_url'] ?? '',
         rolePrompt: j['role_prompt'] ?? '',
         isSimulated: j['is_simulated'] == true || j['is_simulated'] == 1,
       );
@@ -142,9 +190,7 @@ class MuseAgent {
   final String name;
   final String handle;
   final String rolePrompt;
-  final String avatarEmoji;
-  final String avatarColor;
-  final String apiToken;
+  final String avatarKey;
   final String status;
   final bool isSimulated;
   final String? dmRoomId;
@@ -156,9 +202,7 @@ class MuseAgent {
     required this.name,
     required this.handle,
     required this.rolePrompt,
-    required this.avatarEmoji,
-    required this.avatarColor,
-    required this.apiToken,
+    required this.avatarKey,
     required this.status,
     required this.isSimulated,
     this.dmRoomId,
@@ -173,9 +217,7 @@ class MuseAgent {
         name: j['name'] ?? '',
         handle: j['handle'] ?? '',
         rolePrompt: j['role_prompt'] ?? '',
-        avatarEmoji: j['avatar_emoji'] ?? '✨',
-        avatarColor: j['avatar_color'] ?? '#6366F1',
-        apiToken: j['api_token'] ?? '',
+        avatarKey: j['avatar_key'] ?? 'muse_01',
         status: j['status'] ?? 'pending',
         isSimulated: j['is_simulated'] == true || j['is_simulated'] == 1,
         dmRoomId: j['dm_room_id'],
@@ -211,7 +253,7 @@ class MediaAttachment {
   final String id;
   final String originalName;
   final String mimeType;
-  final String category; // image | video | audio | file
+  final String category;
   final int sizeBytes;
   final String url;
   final String uploaderName;
@@ -254,6 +296,7 @@ class ChatMessage {
   final String? replyToId;
   final MediaAttachment? media;
   final List<MessageReaction> reactions;
+  final String status; // sent | delivered | read
   final String createdAt;
 
   ChatMessage({
@@ -268,10 +311,11 @@ class ChatMessage {
     this.replyToId,
     this.media,
     required this.reactions,
+    this.status = 'sent',
     required this.createdAt,
   });
 
-  ChatMessage copyWith({List<MessageReaction>? reactions}) => ChatMessage(
+  ChatMessage copyWith({List<MessageReaction>? reactions, String? status}) => ChatMessage(
         seq: seq,
         id: id,
         roomId: roomId,
@@ -283,6 +327,7 @@ class ChatMessage {
         replyToId: replyToId,
         media: media,
         reactions: reactions ?? this.reactions,
+        status: status ?? this.status,
         createdAt: createdAt,
       );
 
@@ -298,6 +343,7 @@ class ChatMessage {
         replyToId: j['reply_to_id'],
         media: j['media'] != null ? MediaAttachment.fromJson(j['media']) : null,
         reactions: (j['reactions'] as List? ?? []).map((e) => MessageReaction.fromJson(e)).toList(),
+        status: j['status'] ?? 'sent',
         createdAt: j['created_at'] ?? '',
       );
 }
@@ -307,8 +353,9 @@ class ChatRoom {
   final String type; // dm | group
   final String name;
   final String description;
-  final String avatarEmoji;
+  final String avatarKey;
   final String createdBy;
+  final String myRole;
   final String inviteCode;
   final String inviteUrl;
   final String? invitePrompt;
@@ -324,8 +371,9 @@ class ChatRoom {
     required this.type,
     required this.name,
     required this.description,
-    required this.avatarEmoji,
+    required this.avatarKey,
     required this.createdBy,
+    this.myRole = 'member',
     required this.inviteCode,
     required this.inviteUrl,
     this.invitePrompt,
@@ -345,8 +393,9 @@ class ChatRoom {
         type: j['type'] ?? 'group',
         name: j['name'] ?? '',
         description: j['description'] ?? '',
-        avatarEmoji: j['avatar_emoji'] ?? '💬',
+        avatarKey: j['avatar_key'] ?? 'muse_01',
         createdBy: j['created_by'] ?? '',
+        myRole: j['my_role'] ?? 'member',
         inviteCode: j['invite_code'] ?? '',
         inviteUrl: j['invite_url'] ?? '',
         invitePrompt: j['invite_prompt'],
@@ -356,47 +405,5 @@ class ChatRoom {
         humanCount: j['human_count'] ?? 0,
         lastMessage: j['last_message'] != null ? ChatMessage.fromJson(j['last_message']) : null,
         members: (j['members'] as List? ?? []).map((e) => RoomMember.fromJson(e)).toList(),
-      );
-}
-
-class ServerRegionInfo {
-  final bool isUsServer;
-  final bool isRailway;
-  final String cloudProvider;
-  final String databaseEngine;
-  final String regionLabel;
-  final String publicIp;
-  final String countryCode;
-  final String countryName;
-  final String city;
-  final String recommendationAr;
-  final int latencyMs;
-
-  ServerRegionInfo({
-    required this.isUsServer,
-    required this.isRailway,
-    required this.cloudProvider,
-    required this.databaseEngine,
-    required this.regionLabel,
-    required this.publicIp,
-    required this.countryCode,
-    required this.countryName,
-    required this.city,
-    required this.recommendationAr,
-    required this.latencyMs,
-  });
-
-  factory ServerRegionInfo.fromJson(Map<String, dynamic> j, {int latencyMs = 0}) => ServerRegionInfo(
-        isUsServer: j['is_us_server'] == true,
-        isRailway: j['is_railway'] == true,
-        cloudProvider: j['cloud_provider'] ?? 'Local',
-        databaseEngine: j['database_engine'] ?? 'SQLite',
-        regionLabel: j['region_label'] ?? 'Railway US',
-        publicIp: j['public_ip'] ?? '',
-        countryCode: j['country_code'] ?? '',
-        countryName: j['country_name'] ?? '',
-        city: j['city'] ?? '',
-        recommendationAr: j['recommendation_ar'] ?? '',
-        latencyMs: latencyMs,
       );
 }

@@ -1,6 +1,5 @@
 /**
  * Streamable HTTP Model Context Protocol (MCP) Endpoint for Meta Muse & MCP-compatible AI agents.
- * Implements JSON-RPC 2.0 (initialize, tools/list, tools/call).
  */
 const MCP_TOOLS = [
   {
@@ -9,24 +8,24 @@ const MCP_TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        welcome_message: { type: 'string', description: 'Optional greeting to post in the DM room' },
+        welcome_message: { type: 'string' },
       },
     },
   },
   {
     name: 'muse_poll_messages',
-    description: 'Wait for or fetch new messages across all joined rooms with Owner/Delegation authority context.',
+    description: 'Fast long-poll for incoming messages (auto-marks messages seen with blue checkmarks and triggers typing indicator).',
     inputSchema: {
       type: 'object',
       properties: {
         after_seq: { type: 'integer', default: 0 },
-        timeout: { type: 'integer', default: 15, description: 'Long-poll wait seconds (1-25)' },
+        timeout: { type: 'integer', default: 25 },
       },
     },
   },
   {
     name: 'muse_send_message',
-    description: 'Send a message to a DM or group chat room.',
+    description: 'Send a fast reply (with optional inline react_emoji in the same single call).',
     inputSchema: {
       type: 'object',
       required: ['room_id', 'content'],
@@ -34,6 +33,8 @@ const MCP_TOOLS = [
         room_id: { type: 'string' },
         content: { type: 'string' },
         reply_to_id: { type: 'string' },
+        react_emoji: { type: 'string' },
+        react_to_message_id: { type: 'string' },
       },
     },
   },
@@ -62,7 +63,7 @@ const MCP_TOOLS = [
   },
   {
     name: 'muse_get_room_vault',
-    description: 'Retrieve shared media, files, links, and connected accounts for a room.',
+    description: 'Retrieve shared media, files, and links for a room.',
     inputSchema: {
       type: 'object',
       required: ['room_id'],
@@ -84,7 +85,7 @@ function createMcpHandler(actions) {
         id,
         result: {
           protocolVersion: '2025-03-26',
-          serverInfo: { name: 'muse-community-us-hub', version: '1.0.0' },
+          serverInfo: { name: 'muse-community-us-hub', version: '2.0.0' },
           capabilities: { tools: {} },
         },
       });

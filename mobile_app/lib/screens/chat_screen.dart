@@ -8,6 +8,7 @@ import '../services/api_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/message_bubble.dart';
+import '../widgets/muse_avatar.dart';
 import 'room_info_screen.dart';
 
 class ChatScreen extends StatefulWidget {
@@ -32,9 +33,11 @@ class _ChatScreenState extends State<ChatScreen> {
   ChatMessage? _replyTo;
 
   StreamSubscription? _msgSub;
+  StreamSubscription? _statusSub;
   StreamSubscription? _rxSub;
   StreamSubscription? _typingSub;
   StreamSubscription? _memberSub;
+  Timer? _typingTimeout;
 
   @override
   void initState() {
@@ -61,9 +64,22 @@ class _ChatScreenState extends State<ChatScreen> {
         if (!_messages.any((m) => m.id == msg.id)) {
           _messages.add(msg);
         }
-        _typingLabel = null;
+        if (msg.senderType == 'muse') {
+          _typingLabel = null;
+          _typingTimeout?.cancel();
+        }
       });
       _scrollToBottom();
+    });
+
+    _statusSub = SocketService.instance.onMessageStatusUpdated.listen((ev) {
+      if (ev['room_id'] != widget.room.id) return;
+      final ids = Set<String>.from((ev['message_ids'] as List? ?? []).map((e) => e.toString()));
+      final nextStatus = ev['status']?.toString() ?? 'delivered';
+      if (!mounted) return;
+      setState(() {
+        _messages = _messages.map((m) => ids.contains(m.id) ? m.copyWith(status: nextStatus) : m).toList();
+      });
     });
 
     _rxSub = SocketService.instance.onReactionUpdated.listen((ev) {
@@ -79,15 +95,21 @@ class _ChatScreenState extends State<ChatScreen> {
     _typingSub = SocketService.instance.onTyping.listen((ev) {
       if (ev['room_id'] != widget.room.id) return;
       if (!mounted) return;
-      setState(() {
-        _typingLabel = ev['is_typing'] == true ? '${ev['sender_name']} يكتب الآن...' : null;
-      });
+      _typingTimeout?.cancel();
+      if (ev['is_typing'] == true) {
+        final state = ev['state'] == 'thinking' ? 'يفكر ويكتب الإجابة...' : 'يكتب الآن...';
+        setState(() => _typingLabel = '${ev['sender_name']} $state');
+        _scrollToBottom();
+        _typingTimeout = Timer(const Duration(seconds: 25), () {
+          if (mounted) setState(() => _typingLabel = null);
+        });
+      } else {
+        setState(() => _typingLabel = null);
+      }
     });
 
     _memberSub = SocketService.instance.onMemberJoined.listen((ev) {
-      if (ev['room_id'] == widget.room.id) {
-        _refreshVaultMembers();
-      }
+      if (ev['room_id'] == widget.room.id) _refreshVaultMembers();
     });
   }
 
@@ -124,7 +146,7 @@ class _ChatScreenState extends State<ChatScreen> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_scrollCtrl.hasClients) {
         _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent + 120,
+          _scrollCtrl.position.maxScrollExtent + 140,
           duration: const Duration(milliseconds: 220),
           curve: Curves.easeOut,
         );
@@ -184,31 +206,31 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  /// Quick shortcut in a Muse DM room: pick one of your groups and send its invite link!
   Future<void> _sendGroupLinkToMuse() async {
     final rooms = await ApiService.instance.fetchRooms();
     final groups = rooms.where((r) => r.isGroup).toList();
     if (!mounted) return;
     if (groups.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('أنشئ جروب عمل أولاً من الشاشة الرئيسية ثم ابعت رابطه هنا!')),
+        const SnackBar(content: Text('أنشئ جروب عمل أولاً من الشاشة الرئيسية ثم ابعت دعوته هنا')),
       );
       return;
     }
 
     final picked = await showModalBottomSheet<ChatRoom>(
       context: context,
-      backgroundColor: AppColors.appBar,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => ListView(
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('اختر جروب لإرسال رابطه إلى ميوز', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
+          const Text('اختر جروب لدعوة ميوز إليه', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5)),
           const SizedBox(height: 10),
           ...groups.map((g) => ListTile(
-                leading: Text(g.avatarEmoji, style: const TextStyle(fontSize: 22)),
-                title: Text(g.name),
-                subtitle: Text(g.inviteUrl, maxLines: 1, overflow: TextOverflow.ellipsis),
+                leading: MuseAvatar(avatarKey: g.avatarKey, radius: 20),
+                title: Text(g.name, style: const TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: Text('الكود: ${g.inviteCode}', style: const TextStyle(fontSize: 12)),
                 onTap: () => Navigator.pop(context, g),
               )),
         ],
@@ -216,19 +238,77 @@ class _ChatScreenState extends State<ChatScreen> {
     );
 
     if (picked != null) {
-      final inviteText = picked.invitePrompt ?? 'انضم للجروب عبر الرابط: ${picked.inviteUrl}';
+      final inviteText = picked.invitePrompt ?? 'انضم للجروب بالكود: ${picked.inviteCode}';
       await ApiService.instance.sendMessage(widget.room.id, inviteText);
     }
   }
 
-  Future<void> _copyMusePairingPrompt() async {
+  /// Bottom sheet in Muse DM to copy Pairing Prompt OR Secret Token separately!
+  Future<void> _showMusePairingSheet() async {
     final museId = widget.room.dmMuseId;
     if (museId == null) return;
     final res = await ApiService.instance.fetchPairingPrompt(museId);
-    await Clipboard.setData(ClipboardData(text: res['pairing_prompt'] ?? ''));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('تم نسخ برومبت الربط لميوز 📋'), backgroundColor: AppColors.emerald),
+
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.all(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text('إعدادات ربط ميوز الآمن', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+            const SizedBox(height: 14),
+            FilledButton.icon(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                await Clipboard.setData(ClipboardData(text: res['pairing_prompt'] ?? ''));
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('تم نسخ برومبت الربط بالكامل'), backgroundColor: AppColors.emeraldDark),
+                );
+              },
+              icon: const Icon(Icons.copy_all_rounded),
+              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
+              label: const Text('1) نسخ برومبت الربط'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                await Clipboard.setData(ClipboardData(text: res['secret_token'] ?? ''));
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('تم نسخ التوكن السري للنافذة الآمنة'), backgroundColor: AppColors.emeraldDark),
+                );
+              },
+              icon: const Icon(Icons.key_rounded),
+              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
+              label: const Text('2) نسخ التوكن السري (للنافذة الآمنة)'),
+            ),
+            const SizedBox(height: 8),
+            TextButton.icon(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                final newTok = await ApiService.instance.rotateMuseToken(museId);
+                await Clipboard.setData(ClipboardData(text: newTok));
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                messenger.showSnackBar(
+                  const SnackBar(content: Text('تم توليد توكن جديد وإلغاء القديم (تم النسخ)')),
+                );
+              },
+              icon: const Icon(Icons.refresh_rounded, color: AppColors.badgeRed, size: 18),
+              label: const Text('إلغاء التوكن القديم وتوليد توكن جديد', style: TextStyle(color: AppColors.badgeRed)),
+            ),
+          ],
+        ),
+      ),
     );
   }
 
@@ -242,7 +322,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    _typingTimeout?.cancel();
     _msgSub?.cancel();
+    _statusSub?.cancel();
     _rxSub?.cancel();
     _typingSub?.cancel();
     _memberSub?.cancel();
@@ -254,12 +336,14 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   Widget build(BuildContext context) {
     final me = ApiService.instance.currentUser;
+    final isTyping = _typingLabel != null;
     final subtitle = _typingLabel ??
         (widget.room.isDm
-            ? (widget.room.dmMuse?.isOnline == true ? 'متصل الآن 🟢 • اضغط للمستودع' : 'اضغط لنسخ برومبت الربط أو فتح المستودع')
-            : '${_members.where((m) => m.isMuse).length} ميوز • ${_members.where((m) => !m.isMuse).length} أعضاء • اضغط للمستودع');
+            ? (widget.room.dmMuse?.isOnline == true ? 'متصل الآن' : 'اضغط لعرض التفاصيل والربط')
+            : '${_members.length} عضو • اضغط لمعلومات الجروب');
 
     return Scaffold(
+      backgroundColor: AppColors.chatCanvas,
       appBar: AppBar(
         titleSpacing: 0,
         title: InkWell(
@@ -274,17 +358,27 @@ class _ChatScreenState extends State<ChatScreen> {
           },
           child: Row(
             children: [
-              CircleAvatar(
-                backgroundColor: widget.room.isDm ? AppColors.museViolet : AppColors.emerald,
-                child: Text(widget.room.avatarEmoji, style: const TextStyle(fontSize: 18)),
+              MuseAvatar(
+                avatarKey: widget.room.avatarKey,
+                radius: 20,
+                showOnlineDot: widget.room.isDm && widget.room.dmMuse?.isOnline == true,
               ),
               const SizedBox(width: 10),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(widget.room.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-                    Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary)),
+                    Text(widget.room.name, maxLines: 1, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+                    Text(
+                      subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: isTyping ? AppColors.emerald : AppColors.textSecondary,
+                        fontWeight: isTyping ? FontWeight.w600 : FontWeight.normal,
+                      ),
+                    ),
                   ],
                 ),
               ),
@@ -294,31 +388,19 @@ class _ChatScreenState extends State<ChatScreen> {
         actions: [
           if (widget.room.isDm) ...[
             IconButton(
-              tooltip: 'إرسال رابط جروب لميوز',
-              icon: const Icon(Icons.group_add_rounded, color: AppColors.emerald),
+              tooltip: 'دعوة لجروب',
+              icon: const Icon(Icons.group_add_outlined, color: AppColors.emeraldDark),
               onPressed: _sendGroupLinkToMuse,
             ),
             IconButton(
-              tooltip: 'نسخ برومبت الربط',
-              icon: const Icon(Icons.link_rounded),
-              onPressed: _copyMusePairingPrompt,
-            ),
-          ] else ...[
-            IconButton(
-              tooltip: 'نسخ رابط الجروب',
-              icon: const Icon(Icons.share_rounded),
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: widget.room.inviteUrl));
-                if (!context.mounted) return;
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('تم نسخ رابط الجروب! ابعته لأي ميوز أو عضو 📋')),
-                );
-              },
+              tooltip: 'برومبت الربط والتوكن',
+              icon: const Icon(Icons.vpn_key_outlined, color: AppColors.textPrimary),
+              onPressed: _showMusePairingSheet,
             ),
           ],
           IconButton(
-            tooltip: 'المستودع ومعلومات الغرفة',
-            icon: const Icon(Icons.folder_copy_outlined),
+            tooltip: 'معلومات الغرفة والوسائط',
+            icon: const Icon(Icons.info_outline_rounded, color: AppColors.textPrimary),
             onPressed: () => Navigator.push(
               context,
               MaterialPageRoute(
@@ -336,14 +418,49 @@ class _ChatScreenState extends State<ChatScreen> {
                 : ListView.builder(
                     controller: _scrollCtrl,
                     padding: const EdgeInsets.symmetric(vertical: 10),
-                    itemCount: _messages.length,
+                    itemCount: _messages.length + (isTyping ? 1 : 0),
                     itemBuilder: (_, i) {
+                      if (isTyping && i == _messages.length) {
+                        // WhatsApp-style live thinking/typing bubble
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                              decoration: BoxDecoration(
+                                color: Colors.white,
+                                borderRadius: BorderRadius.circular(14),
+                                boxShadow: [
+                                  BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 3),
+                                ],
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox(
+                                    width: 13,
+                                    height: 13,
+                                    child: CircularProgressIndicator(strokeWidth: 2, color: AppColors.emerald),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Text(
+                                    _typingLabel!,
+                                    style: const TextStyle(color: AppColors.emeraldDark, fontSize: 12.5, fontWeight: FontWeight.w600),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      }
+
                       final m = _messages[i];
                       final isMe = m.senderType == 'user' && m.senderId == me?.id;
                       return MessageBubble(
                         message: m,
                         isMe: isMe,
-                        ownerId: widget.room.createdBy,
+                        isGroup: widget.room.isGroup,
                         onReact: (emoji) => ApiService.instance.toggleReaction(m.id, emoji),
                         onReply: () => setState(() => _replyTo = m),
                       );
@@ -354,16 +471,18 @@ class _ChatScreenState extends State<ChatScreen> {
           // @Mention Autocomplete Bar
           if (_showMentionPicker && _members.isNotEmpty)
             Container(
-              height: 54,
-              color: AppColors.appBar,
+              height: 52,
+              color: Colors.white,
               child: ListView(
                 scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
                 children: _members.map((m) {
                   return Padding(
                     padding: const EdgeInsets.only(left: 6),
                     child: ActionChip(
-                      avatar: Text(m.isMuse ? m.avatarEmoji : '👤'),
+                      avatar: m.isMuse
+                          ? MuseAvatar(avatarKey: m.avatarKey, radius: 12)
+                          : MuseAvatar(networkUrl: m.avatarUrl, fallbackLetter: m.name, radius: 12),
                       label: Text('@${m.name}'),
                       onPressed: () => _insertMention(m),
                     ),
@@ -372,70 +491,86 @@ class _ChatScreenState extends State<ChatScreen> {
               ),
             ),
 
-          // Reply preview bar
           if (_replyTo != null)
             Container(
-              color: AppColors.appBar,
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              color: Colors.white,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
               child: Row(
                 children: [
-                  const Icon(Icons.reply, size: 18, color: AppColors.emerald),
+                  Container(width: 3, height: 28, color: AppColors.emerald),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'رد على ${_replyTo!.senderName}: ${_replyTo!.content}',
+                      '${_replyTo!.senderName}: ${_replyTo!.content}',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: const TextStyle(fontSize: 12.5, color: AppColors.textSecondary),
                     ),
                   ),
-                  IconButton(
-                    icon: const Icon(Icons.close, size: 18),
-                    onPressed: () => setState(() => _replyTo = null),
-                  ),
+                  IconButton(icon: const Icon(Icons.close, size: 18), onPressed: () => setState(() => _replyTo = null)),
                 ],
               ),
             ),
 
-          // WhatsApp-style Message Composer
+          // WhatsApp Light Composer Bar
           SafeArea(
             top: false,
             child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
-              color: AppColors.surface,
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+              color: AppColors.chatCanvas,
               child: Row(
                 children: [
-                  IconButton(
-                    tooltip: 'إرفاق صورة أو ملف للمستودع',
-                    onPressed: _sending ? null : _uploadFile,
-                    icon: const Icon(Icons.attach_file_rounded, color: AppColors.textSecondary),
-                  ),
-                  IconButton(
-                    tooltip: 'منشن @ لميوز أو عضو',
-                    onPressed: () {
-                      _msgCtrl.text = '${_msgCtrl.text}@';
-                      _msgCtrl.selection = TextSelection.fromPosition(TextPosition(offset: _msgCtrl.text.length));
-                      setState(() => _showMentionPicker = true);
-                    },
-                    icon: const Icon(Icons.alternate_email_rounded, color: AppColors.usBlue),
-                  ),
                   Expanded(
-                    child: TextField(
-                      controller: _msgCtrl,
-                      maxLines: 4,
-                      minLines: 1,
-                      decoration: InputDecoration(
-                        hintText: widget.room.isGroup ? 'اكتب رسالة أو اعمل @منشن لميوز...' : 'كلم ميوز مباشرة...',
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(24),
+                        boxShadow: [
+                          BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 3),
+                        ],
                       ),
-                      onSubmitted: (_) => _send(),
+                      child: Row(
+                        children: [
+                          IconButton(
+                            tooltip: 'منشن @',
+                            onPressed: () {
+                              _msgCtrl.text = '${_msgCtrl.text}@';
+                              _msgCtrl.selection = TextSelection.fromPosition(TextPosition(offset: _msgCtrl.text.length));
+                              setState(() => _showMentionPicker = true);
+                            },
+                            icon: const Icon(Icons.alternate_email_rounded, color: AppColors.textSecondary, size: 21),
+                          ),
+                          Expanded(
+                            child: TextField(
+                              controller: _msgCtrl,
+                              maxLines: 4,
+                              minLines: 1,
+                              decoration: InputDecoration(
+                                hintText: widget.room.isGroup ? 'مراسلة الجروب...' : 'مراسلة...',
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
+                                filled: false,
+                                contentPadding: const EdgeInsets.symmetric(vertical: 10),
+                              ),
+                              onSubmitted: (_) => _send(),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'إرفاق صورة أو ملف',
+                            onPressed: _sending ? null : _uploadFile,
+                            icon: const Icon(Icons.attach_file_rounded, color: AppColors.textSecondary, size: 22),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                   const SizedBox(width: 6),
                   CircleAvatar(
+                    radius: 23,
                     backgroundColor: AppColors.emerald,
                     child: IconButton(
-                      icon: const Icon(Icons.send_rounded, color: Color(0xFF0B141A), size: 20),
+                      icon: const Icon(Icons.send_rounded, color: Colors.white, size: 20),
                       onPressed: _sending ? null : _send,
                     ),
                   ),
