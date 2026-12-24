@@ -26,12 +26,19 @@ class ApiService {
   Future<void> init() async {
     final prefs = await SharedPreferences.getInstance();
     final savedUrl = prefs.getString(_kServerUrl);
-    if (savedUrl != null && savedUrl.trim().isNotEmpty) {
+    if (savedUrl != null &&
+        savedUrl.trim().isNotEmpty &&
+        !savedUrl.contains('10.0.2.2') &&
+        !savedUrl.contains('localhost')) {
       serverUrl = savedUrl.trim().replaceAll(RegExp(r'/+$'), '');
+    } else {
+      serverUrl = AppConfig.fallbackServerUrl;
     }
     final savedGoogleId = prefs.getString(_kGoogleClientId);
     if (savedGoogleId != null && savedGoogleId.trim().isNotEmpty) {
       googleWebClientId = savedGoogleId.trim();
+    } else {
+      googleWebClientId = AppConfig.defaultGoogleWebClientId;
     }
     token = prefs.getString(_kToken);
 
