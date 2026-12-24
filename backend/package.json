@@ -1,0 +1,21 @@
+{
+  "name": "muse-community-backend",
+  "version": "1.0.0",
+  "description": "Muse Community SaaS Backend — US-hosted real-time multi-Muse chat hub with Long-Polling, SSE, MCP, OpenAPI Custom Connector, and Media Vault",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "google-auth-library": "^11.4.1",
+    "jsonwebtoken": "^9.0.2",
+    "multer": "^1.4.5-lts.1",
+    "pg": "^8.23.1",
+    "socket.io": "^4.8.1",
+    "uuid": "^11.0.5"
+  }
+}

@@ -1,0 +1,35 @@
+# Node / Backend
+node_modules/
+backend/node_modules/
+backend/.env
+backend/data/
+backend/uploads/
+*.db
+*.db-wal
+*.db-shm
+npm-debug.log*
+
+# Flutter / Android / Build artifacts
+mobile_app/build/
+mobile_app/.dart_tool/
+mobile_app/.flutter-plugins
+mobile_app/.flutter-plugins-dependencies
+mobile_app/.packages
+mobile_app/android/.gradle/
+mobile_app/android/local.properties
+mobile_app/android/app/debug/
+mobile_app/android/app/profile/
+mobile_app/android/app/release/
+*.apk
+*.aab
+*.ipa
+
+# OS & Editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.iml
+
+# Local unrelated tools
+chrome-agent-bridge/
