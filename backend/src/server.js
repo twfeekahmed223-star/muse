@@ -31,7 +31,7 @@ const {
 const bus = require('./longPoll');
 const { buildPairingPrompt, buildGroupInviteMessage } = require('./promptBuilder');
 const { buildOpenApiSpec } = require('./openapi');
-const { createMcpHandler } = require('./mcp');
+const { createMcpHandler, setMcpCorsHeaders } = require('./mcp');
 const { getServerRegionStatus } = require('./region');
 const { startSimulatedMuse, stopSimulatedMuse, isSimulatorRunning } = require('./simulator');
 const { callDirectAi } = require('./aiPushEngine');
@@ -732,6 +732,76 @@ const agentActions = {
     }
     return buildRoomVault(roomId, getPublicBaseUrl(null));
   },
+
+  async listRooms(muse) {
+    const rooms = await dbAll(
+      `SELECT r.* FROM rooms r
+       JOIN room_members rm ON rm.room_id = r.id
+       WHERE rm.member_type = 'muse' AND rm.member_id = ?
+       ORDER BY r.updated_at DESC`,
+      [muse.id]
+    );
+    const out = [];
+    for (const r of rooms) {
+      out.push({
+        id: r.id,
+        name: r.name,
+        type: r.type,
+        description: r.description,
+        members: await getRoomMembersDetailed(r.id),
+      });
+    }
+    return { rooms: out };
+  },
+
+  async readMessages(muse, args = {}) {
+    const limit = Math.max(1, Math.min(parseInt(args.limit || '20', 10) || 20, 50));
+    const roomId = args.room_id ? String(args.room_id) : null;
+    if (roomId && !(await isMemberOfRoom(roomId, 'muse', muse.id))) {
+      throw new Error('This Muse is not a member of that room');
+    }
+
+    const rows = roomId
+      ? await dbAll(
+          `SELECT m.*, r.name AS room_name, r.type AS room_type
+           FROM (SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?) AS m
+           JOIN rooms r ON r.id = m.room_id
+           ORDER BY m.seq ASC`,
+          [roomId, limit]
+        )
+      : await dbAll(
+          `SELECT m.*, r.name AS room_name, r.type AS room_type
+           FROM (
+             SELECT msg.* FROM messages msg
+             JOIN room_members rm ON rm.room_id = msg.room_id AND rm.member_type = 'muse' AND rm.member_id = ?
+             ORDER BY msg.seq DESC LIMIT ?
+           ) AS m
+           JOIN rooms r ON r.id = m.room_id
+           ORDER BY m.seq ASC`,
+          [muse.id, limit]
+        );
+
+    const hydrated = await hydrateMessages(rows);
+    const touchedRooms = new Set();
+    const messages = [];
+    for (let i = 0; i < hydrated.length; i++) {
+      const msg = hydrated[i];
+      const raw = rows[i];
+      touchedRooms.add(msg.room_id);
+      const authority = await checkSpeakerAuthority(msg.room_id, muse, msg.sender_type, msg.sender_id);
+      messages.push({
+        room_id: msg.room_id,
+        room_name: raw.room_name,
+        room_type: raw.room_type,
+        authority,
+        message: msg,
+      });
+    }
+    for (const rId of touchedRooms) {
+      await markRoomMessagesStatus(rId, 'read', 'muse', muse.id);
+    }
+    return { count: messages.length, messages };
+  },
 };
 
 // ==========================================
@@ -741,8 +811,8 @@ app.get('/health', (_req, res) =>
   res.json({
     ok: true,
     service: 'muse-community-railway-us',
-    version: '2.2.0',
-    features: ['universal-ai', 'direct-push', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
+    version: '2.3.0',
+    features: ['universal-ai', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
     database: IS_POSTGRES ? 'postgresql' : 'sqlite',
     time: new Date().toISOString(),
   })
@@ -756,7 +826,17 @@ app.get('/openapi.json', (req, res) => {
   res.json(buildOpenApiSpec(getPublicBaseUrl(req)));
 });
 
-app.post('/mcp', requireMuseAuth, createMcpHandler(agentActions));
+const mcpHandler = createMcpHandler(agentActions);
+app.options('/mcp', (_req, res) => {
+  setMcpCorsHeaders(res);
+  res.status(204).end();
+});
+app.options('/mcp/c/:token', (_req, res) => {
+  setMcpCorsHeaders(res);
+  res.status(204).end();
+});
+app.all('/mcp', requireMuseAuth, mcpHandler);
+app.all('/mcp/c/:token', requireMuseAuth, mcpHandler);
 
 app.get('/join/:inviteCode', joinLimiter, async (req, res) => {
   const code = extractInviteCodeFromInput(req.params.inviteCode);
@@ -1159,6 +1239,7 @@ app.post('/api/muses', requireUserAuth, async (req, res) => {
     dm_room: dmRoom,
     pairing_prompt,
     secret_token: apiToken,
+    mcp_connector_url: `${baseUrl}/mcp/c/${apiToken}`,
   });
 });
 
@@ -1172,6 +1253,7 @@ app.get('/api/muses/:id/pairing-prompt', requireUserAuth, async (req, res) => {
     dm_room_id: dmRoom ? dmRoom.id : null,
     pairing_prompt: buildPairingPrompt({ baseUrl, muse, owner: req.user, dmRoom }),
     secret_token: muse.api_token,
+    mcp_connector_url: `${baseUrl}/mcp/c/${muse.api_token}`,
   });
 });
 

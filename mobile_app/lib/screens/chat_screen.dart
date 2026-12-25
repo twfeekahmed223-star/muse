@@ -294,6 +294,27 @@ class _ChatScreenState extends State<ChatScreen> {
               style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
               label: const Text('2) نسخ التوكن السري (للنافذة الآمنة)'),
             ),
+            const SizedBox(height: 10),
+            FilledButton.icon(
+              onPressed: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                await Clipboard.setData(ClipboardData(text: res['mcp_connector_url'] ?? ''));
+                if (!ctx.mounted) return;
+                Navigator.pop(ctx);
+                messenger.showSnackBar(
+                  const SnackBar(
+                    content: Text('تم نسخ رابط MCP الجاهز — الصقه في Claude (Add custom connector)'),
+                    backgroundColor: AppColors.emeraldDark,
+                  ),
+                );
+              },
+              icon: const Icon(Icons.extension_outlined),
+              style: FilledButton.styleFrom(
+                backgroundColor: AppColors.badgeBlue,
+                padding: const EdgeInsets.symmetric(vertical: 13),
+              ),
+              label: const Text('3) نسخ رابط MCP الجاهز (Claude / Antigravity)'),
+            ),
             const SizedBox(height: 8),
             TextButton.icon(
               onPressed: () async {

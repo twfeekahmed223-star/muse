@@ -153,9 +153,28 @@ async function waitForHealth() {
     const updatedUserMsg = msgsNow.messages.find((x) => x.id === userMsg.message.id);
     assert(updatedUserMsg.status === 'read', 'User message should be marked read (blue checks)');
     assert(updatedUserMsg.reactions.some((r) => r.emoji === '❤️'), 'Inline reaction in single send call should be saved');
-    console.log('✅ 7. Fast 1-call send+react + WhatsApp blue read checkmarks verified');
+    console.log('✅ 7. Fast 1-call send+react + WhatsApp read checkmarks verified');
 
-    console.log('\n🎉 ALL V2 SECURITY & FEATURE CHECKS PASSED!');
+    // Full Claude Custom Connector MCP Streamable HTTP flow via /mcp/c/:token
+    const mcpUrl = `/mcp/c/${m1.secret_token}`;
+    const initRes = await api(mcpUrl, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-03-26' } }),
+    });
+    assert(initRes.result.serverInfo.name === 'Muse Community');
+    const toolsRes = await api(mcpUrl, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list' }),
+    });
+    assert(toolsRes.result.tools.some((t) => t.name === 'muse_read_messages'));
+    const readRes = await api(mcpUrl, {
+      method: 'POST',
+      body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'muse_read_messages', arguments: { room_id: grp.room.id } } }),
+    });
+    assert(!readRes.result.isError && readRes.result.content[0].text.includes('مرحبا يا ميوز!'));
+    console.log('✅ 8. Claude/Antigravity 1-click Remote MCP (/mcp/c/:token) verified');
+
+    console.log('\n🎉 ALL V2.3 SECURITY, MCP & FEATURE CHECKS PASSED!');
   } finally {
     child.kill();
     try { fs.unlinkSync(testDb); } catch {}

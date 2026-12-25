@@ -25,6 +25,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   String? _dmRoomId;
   String? _pairingPrompt;
   String? _secretToken;
+  String? _mcpConnectorUrl;
   bool _isConnectedOnline = false;
 
   StreamSubscription? _statusSub;
@@ -81,6 +82,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
         _dmRoomId = res['dm_room']['id'];
         _pairingPrompt = res['pairing_prompt'];
         _secretToken = res['secret_token'];
+        _mcpConnectorUrl = res['mcp_connector_url'];
       });
     } catch (e) {
       if (mounted) {
@@ -110,6 +112,18 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
         content: Text('تم نسخ التوكن السري للنافذة الآمنة'),
+        backgroundColor: AppColors.emeraldDark,
+      ),
+    );
+  }
+
+  Future<void> _copyMcpUrl() async {
+    if (_mcpConnectorUrl == null) return;
+    await Clipboard.setData(ClipboardData(text: _mcpConnectorUrl!));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('تم نسخ رابط MCP الجاهز — الصقه في Claude (Add custom connector) أو Antigravity'),
         backgroundColor: AppColors.emeraldDark,
       ),
     );
@@ -307,6 +321,35 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                         icon: const Icon(Icons.key_rounded, size: 18),
                         style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
                         label: const Text('نسخ التوكن السري'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(14),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('3) رابط MCP الجاهز بضغطة (لـ Claude و Antigravity)', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14.5)),
+                    const SizedBox(height: 6),
+                    const Text(
+                      'في Claude افتح Settings → Plugins/Connectors → Add custom connector والصق الرابط ده مباشرة (مربوط بتوكنك تلقائياً بدون OAuth).',
+                      style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
+                    ),
+                    const SizedBox(height: 10),
+                    SizedBox(
+                      width: double.infinity,
+                      child: FilledButton.icon(
+                        onPressed: _copyMcpUrl,
+                        icon: const Icon(Icons.extension_outlined, size: 18),
+                        style: FilledButton.styleFrom(
+                          backgroundColor: AppColors.badgeBlue,
+                          padding: const EdgeInsets.symmetric(vertical: 12),
+                        ),
+                        label: const Text('نسخ رابط MCP الجاهز (Add Custom Connector)'),
                       ),
                     ),
                   ],

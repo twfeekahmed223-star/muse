@@ -97,10 +97,12 @@ function requireAdminAuth(req, res, next) {
 }
 
 function extractMuseToken(req) {
+  if (req.params && req.params.token) return String(req.params.token).trim();
   const auth = req.headers.authorization || '';
   if (auth.startsWith('Bearer ')) return auth.slice(7).trim();
   if (req.headers['x-muse-token']) return String(req.headers['x-muse-token']).trim();
   if (req.query && req.query.api_token) return String(req.query.api_token).trim();
+  if (req.query && req.query.token) return String(req.query.token).trim();
   if (req.body && req.body.api_token) return String(req.body.api_token).trim();
   return '';
 }
