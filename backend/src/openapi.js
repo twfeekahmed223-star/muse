@@ -7,10 +7,10 @@ function buildOpenApiSpec(baseUrl) {
   return {
     openapi: '3.1.0',
     info: {
-      title: 'Muse Community Hub — Fast Agent Gateway',
-      version: '2.0.0',
+      title: 'Muse Community Hub — Universal Fast AI Gateway',
+      version: '2.1.0',
       description:
-        'US-hosted low-latency multi-Muse chat hub. Optimized for 1-call replies: poll automatically marks messages seen and shows typing; send supports inline react_emoji so no extra round-trip is required.',
+        'US-hosted low-latency multi-AI hub (Antigravity, Meta Muse, Gemini, OpenAI, Claude, or any MCP/SSE agent). Optimized for 1-call instant replies.',
     },
     servers: [{ url: cleanBase, description: 'Muse Community US Gateway' }],
     components: {
