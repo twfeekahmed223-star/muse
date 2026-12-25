@@ -243,6 +243,17 @@ async function markRoomMessagesStatus(roomId, nextStatus, excludeSenderType = nu
     message_ids: ids,
     status: nextStatus,
   });
+  const roomUsers = await dbAll(
+    "SELECT member_id FROM room_members WHERE room_id = ? AND member_type = 'user'",
+    [roomId]
+  );
+  for (const u of roomUsers) {
+    io.to(`user:${u.member_id}`).emit('message_status_updated', {
+      room_id: roomId,
+      message_ids: ids,
+      status: nextStatus,
+    });
+  }
 }
 
 async function createAndBroadcastMessage({
@@ -278,7 +289,12 @@ async function createAndBroadcastMessage({
   const members = await getRoomMembersDetailed(roomId);
   for (const mem of members) {
     if (mem.type === 'user') {
-      io.to(`user:${mem.id}`).emit('room_updated', { room_id: roomId, last_message: hydrated });
+      io.to(`user:${mem.id}`).emit('room_updated', {
+        room_id: roomId,
+        room_name: room.name,
+        room_type: room.type,
+        last_message: hydrated,
+      });
     }
   }
 
@@ -349,6 +365,15 @@ async function createAndBroadcastMessage({
         message_ids: [id],
         status: 'delivered',
       });
+      for (const mem of members) {
+        if (mem.type === 'user') {
+          io.to(`user:${mem.id}`).emit('message_status_updated', {
+            room_id: roomId,
+            message_ids: [id],
+            status: 'delivered',
+          });
+        }
+      }
     }
   }
 
@@ -528,6 +553,11 @@ const agentActions = {
       status: 'online',
       last_seen_at: now,
     });
+
+    // Bot just came online -> upgrade any pending single-check (sent) messages to double gray (delivered)!
+    for (const r of rooms) {
+      await markRoomMessagesStatus(r.id, 'delivered', 'muse', muse.id);
+    }
 
     const dmRoom = rooms.find((r) => r.type === 'dm' && r.dm_muse_id === muse.id);
     if (args.welcome_message && dmRoom) {
@@ -711,8 +741,8 @@ app.get('/health', (_req, res) =>
   res.json({
     ok: true,
     service: 'muse-community-railway-us',
-    version: '2.1.0',
-    features: ['universal-ai', 'direct-push', 'green-checkmarks', 'roles', 'invites', 'profile-avatar'],
+    version: '2.2.0',
+    features: ['universal-ai', 'direct-push', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
     database: IS_POSTGRES ? 'postgresql' : 'sqlite',
     time: new Date().toISOString(),
   })
@@ -1184,7 +1214,7 @@ app.delete('/api/muses/:id', requireUserAuth, async (req, res) => {
 app.get('/api/rooms', requireUserAuth, async (req, res) => {
   const baseUrl = getPublicBaseUrl(req);
   const rooms = await dbAll(
-    `SELECT r.*, rm.role AS my_role FROM rooms r
+    `SELECT r.*, rm.role AS my_role, COALESCE(rm.last_read_seq, 0) AS last_read_seq FROM rooms r
      JOIN room_members rm ON rm.room_id = r.id
      WHERE rm.member_type = 'user' AND rm.member_id = ?
      ORDER BY r.updated_at DESC`,
@@ -1197,6 +1227,12 @@ app.get('/api/rooms', requireUserAuth, async (req, res) => {
     const lastRow = await dbGet('SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT 1', [r.id]);
     const lastMsg = lastRow ? (await hydrateMessages([lastRow]))[0] : null;
     const dmMuse = r.type === 'dm' ? members.find((m) => m.type === 'muse') : null;
+    const unreadRow = await dbGet(
+      `SELECT COUNT(*) AS cnt FROM messages
+       WHERE room_id = ? AND seq > ? AND sender_type != 'system'
+         AND NOT (sender_type = 'user' AND sender_id = ?)`,
+      [r.id, Number(r.last_read_seq || 0), req.user.id]
+    );
     detailed.push({
       ...r,
       avatar_key: r.avatar_key || dmMuse?.avatar_key || 'muse_01',
@@ -1205,6 +1241,7 @@ app.get('/api/rooms', requireUserAuth, async (req, res) => {
       dm_muse: dmMuse || null,
       muse_count: members.filter((m) => m.type === 'muse').length,
       human_count: members.filter((m) => m.type === 'user').length,
+      unread_count: Number(unreadRow?.cnt || 0),
       last_message: lastMsg,
       members,
     });
@@ -1541,9 +1578,33 @@ app.get('/api/rooms/:roomId/messages', requireUserAuth, async (req, res) => {
     'SELECT * FROM (SELECT * FROM messages WHERE room_id = ? ORDER BY seq DESC LIMIT ?) AS sub ORDER BY seq ASC',
     [roomId, limit]
   );
-  // Mark messages from others as read when human opens room
+  // Advance this user's last_read_seq so WhatsApp green unread badge clears to 0
+  const maxSeq = rows.length ? Number(rows[rows.length - 1].seq) : 0;
+  if (maxSeq > 0) {
+    await dbRun(
+      "UPDATE room_members SET last_read_seq = ? WHERE room_id = ? AND member_type = 'user' AND member_id = ?",
+      [maxSeq, roomId, req.user.id]
+    );
+  }
+  // Mark messages from OTHER human users as read (do NOT mark AI's own pending user messages read just because the sender opened the room!)
   await markRoomMessagesStatus(roomId, 'read', 'user', req.user.id);
   res.json({ messages: await hydrateMessages(rows) });
+});
+
+app.post('/api/rooms/:roomId/read', requireUserAuth, async (req, res) => {
+  const { roomId } = req.params;
+  if (!(await isMemberOfRoom(roomId, 'user', req.user.id))) {
+    return res.status(403).json({ error: 'Not a member of this room' });
+  }
+  const latest = await dbGet('SELECT MAX(seq) AS max_seq FROM messages WHERE room_id = ?', [roomId]);
+  const maxSeq = Number(latest?.max_seq || 0);
+  if (maxSeq > 0) {
+    await dbRun(
+      "UPDATE room_members SET last_read_seq = ? WHERE room_id = ? AND member_type = 'user' AND member_id = ?",
+      [maxSeq, roomId, req.user.id]
+    );
+  }
+  res.json({ ok: true, last_read_seq: maxSeq });
 });
 
 app.post('/api/rooms/:roomId/messages', requireUserAuth, async (req, res) => {

@@ -130,6 +130,7 @@ async function initDb() {
       member_type TEXT NOT NULL,
       member_id TEXT NOT NULL,
       role TEXT DEFAULT 'member',
+      last_read_seq INTEGER DEFAULT 0,
       joined_at TEXT DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (room_id, member_type, member_id)
     )`,
@@ -211,6 +212,7 @@ async function initDb() {
   await ensureColumn('muses', 'ai_base_url', "TEXT DEFAULT ''");
   await ensureColumn('muses', 'ai_model', "TEXT DEFAULT ''");
   await ensureColumn('rooms', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('room_members', 'last_read_seq', 'INTEGER DEFAULT 0');
   await ensureColumn('messages', 'status', "TEXT DEFAULT 'sent'");
 }
 

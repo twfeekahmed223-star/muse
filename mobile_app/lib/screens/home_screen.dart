@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/message_bubble.dart';
@@ -30,6 +31,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   StreamSubscription? _roomSub;
   StreamSubscription? _statusSub;
+  StreamSubscription? _msgStatusSub;
   StreamSubscription? _inviteSub;
 
   @override
@@ -38,10 +40,35 @@ class _HomeScreenState extends State<HomeScreen> {
     SocketService.instance.connect();
     _loadAll();
 
-    _roomSub = SocketService.instance.onRoomUpdated.listen((_) => _loadRoomsOnly());
+    _roomSub = SocketService.instance.onRoomUpdated.listen((ev) {
+      _loadRoomsOnly();
+      final lastMap = ev['last_message'];
+      if (lastMap is Map) {
+        final msg = ChatMessage.fromJson(Map<String, dynamic>.from(lastMap));
+        final me = ApiService.instance.currentUser;
+        final isFromOther = msg.senderType != 'system' && !(msg.senderType == 'user' && msg.senderId == me?.id);
+        if (isFromOther) {
+          final roomName = (ev['room_name'] ?? msg.senderName).toString();
+          final roomType = (ev['room_type'] ?? 'dm').toString();
+          final title = roomType == 'group' ? roomName : msg.senderName;
+          final body = roomType == 'group' ? '${msg.senderName}: ${msg.content}' : msg.content;
+          NotificationService.instance.showMessageNotification(
+            roomId: msg.roomId,
+            title: title,
+            body: body,
+          );
+        }
+      }
+    });
     _statusSub = SocketService.instance.onMuseStatusChanged.listen((_) => _loadRoomsOnly());
+    _msgStatusSub = SocketService.instance.onMessageStatusUpdated.listen((_) => _loadRoomsOnly());
     _inviteSub = SocketService.instance.onInviteReceived.listen((ev) {
       _loadPendingInvitesCount();
+      NotificationService.instance.showInviteNotification(
+        inviteId: (ev['id'] ?? '').toString(),
+        roomName: (ev['room_name'] ?? 'جروب').toString(),
+        inviterName: (ev['invited_by_name'] ?? '').toString(),
+      );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -62,6 +89,7 @@ class _HomeScreenState extends State<HomeScreen> {
   void dispose() {
     _roomSub?.cancel();
     _statusSub?.cancel();
+    _msgStatusSub?.cancel();
     _inviteSub?.cancel();
     super.dispose();
   }
@@ -305,7 +333,11 @@ class _HomeScreenState extends State<HomeScreen> {
                                   if (last != null)
                                     Text(
                                       _formatShortTime(last.createdAt),
-                                      style: const TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: r.unreadCount > 0 ? FontWeight.w700 : FontWeight.normal,
+                                        color: r.unreadCount > 0 ? AppColors.emerald : AppColors.textSecondary,
+                                      ),
                                     ),
                                 ],
                               ),
@@ -324,9 +356,34 @@ class _HomeScreenState extends State<HomeScreen> {
                                             : (r.isDm ? 'اضغط لبدء المحادثة' : 'جروب عمل'),
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: const TextStyle(color: AppColors.textSecondary, fontSize: 13.5),
+                                        style: TextStyle(
+                                          color: r.unreadCount > 0 ? AppColors.textPrimary : AppColors.textSecondary,
+                                          fontWeight: r.unreadCount > 0 ? FontWeight.w600 : FontWeight.normal,
+                                          fontSize: 13.5,
+                                        ),
                                       ),
                                     ),
+                                    if (r.unreadCount > 0) ...[
+                                      const SizedBox(width: 8),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                        constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                                        decoration: const BoxDecoration(
+                                          color: AppColors.emerald,
+                                          shape: BoxShape.circle,
+                                        ),
+                                        child: Center(
+                                          child: Text(
+                                            r.unreadCount > 99 ? '99+' : '${r.unreadCount}',
+                                            style: const TextStyle(
+                                              color: Colors.white,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.bold,
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
                               ),

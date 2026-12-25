@@ -363,6 +363,7 @@ class ChatRoom {
   final RoomMember? dmMuse;
   final int museCount;
   final int humanCount;
+  final int unreadCount;
   final ChatMessage? lastMessage;
   final List<RoomMember> members;
 
@@ -381,6 +382,7 @@ class ChatRoom {
     this.dmMuse,
     required this.museCount,
     required this.humanCount,
+    this.unreadCount = 0,
     this.lastMessage,
     required this.members,
   });
@@ -403,6 +405,7 @@ class ChatRoom {
         dmMuse: j['dm_muse'] != null ? RoomMember.fromJson(j['dm_muse']) : null,
         museCount: j['muse_count'] ?? 0,
         humanCount: j['human_count'] ?? 0,
+        unreadCount: j['unread_count'] ?? 0,
         lastMessage: j['last_message'] != null ? ChatMessage.fromJson(j['last_message']) : null,
         members: (j['members'] as List? ?? []).map((e) => RoomMember.fromJson(e)).toList(),
       );

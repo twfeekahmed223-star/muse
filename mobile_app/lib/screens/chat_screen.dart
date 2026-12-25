@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 
 import '../models/models.dart';
 import '../services/api_service.dart';
+import '../services/notification_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/message_bubble.dart';
@@ -42,6 +43,7 @@ class _ChatScreenState extends State<ChatScreen> {
   @override
   void initState() {
     super.initState();
+    NotificationService.instance.activeRoomId = widget.room.id;
     _members = widget.room.members;
     SocketService.instance.joinRoom(widget.room.id);
     _loadMessages();
@@ -69,6 +71,7 @@ class _ChatScreenState extends State<ChatScreen> {
           _typingTimeout?.cancel();
         }
       });
+      ApiService.instance.markRoomRead(widget.room.id);
       _scrollToBottom();
     });
 
@@ -322,6 +325,9 @@ class _ChatScreenState extends State<ChatScreen> {
 
   @override
   void dispose() {
+    if (NotificationService.instance.activeRoomId == widget.room.id) {
+      NotificationService.instance.activeRoomId = null;
+    }
     _typingTimeout?.cancel();
     _msgSub?.cancel();
     _statusSub?.cancel();

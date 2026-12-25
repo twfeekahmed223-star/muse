@@ -339,6 +339,12 @@ class ApiService {
     return (data['messages'] as List).map((e) => ChatMessage.fromJson(e)).toList();
   }
 
+  Future<void> markRoomRead(String roomId) async {
+    try {
+      await _client.post(_uri('/api/rooms/$roomId/read'), headers: _headers);
+    } catch (_) {}
+  }
+
   Future<ChatMessage> sendMessage(
     String roomId,
     String content, {
