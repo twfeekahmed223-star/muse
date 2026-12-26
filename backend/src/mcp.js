@@ -101,6 +101,21 @@ const MCP_TOOLS = [
       },
     },
   },
+  {
+    name: 'muse_upload_file',
+    description: 'Upload a text/code/markdown/report file (or base64 binary file) directly into a room vault and share it in chat.',
+    inputSchema: {
+      type: 'object',
+      required: ['room_id', 'filename', 'content'],
+      properties: {
+        room_id: { type: 'string' },
+        filename: { type: 'string', description: 'File name e.g. report.md or patch.txt' },
+        content: { type: 'string', description: 'UTF-8 text content OR base64 string if is_base64 is true' },
+        is_base64: { type: 'boolean', default: false },
+        caption: { type: 'string', description: 'Optional chat message caption' },
+      },
+    },
+  },
 ];
 
 function setMcpCorsHeaders(res) {
@@ -225,6 +240,9 @@ function createMcpHandler(actions) {
             break;
           case 'muse_get_room_vault':
             output = await actions.getVault(req.muse, args.room_id);
+            break;
+          case 'muse_upload_file':
+            output = await actions.uploadFile(req.muse, args);
             break;
           default:
             return res.status(404).json({

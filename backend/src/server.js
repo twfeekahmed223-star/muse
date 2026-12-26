@@ -802,6 +802,40 @@ const agentActions = {
     }
     return { count: messages.length, messages };
   },
+
+  async uploadFile(muse, args = {}) {
+    const { room_id, filename, content, is_base64 = false, caption = '' } = args;
+    if (!room_id || !filename || content === undefined) {
+      throw new Error('room_id, filename, and content are required');
+    }
+    if (!(await isMemberOfRoom(room_id, 'muse', muse.id))) {
+      throw new Error('This AI agent is not a member of that room');
+    }
+    const ext = path.extname(String(filename)).toLowerCase().slice(0, 12);
+    const safeExt = BLOCKED_EXTENSIONS.has(ext) ? '.txt' : ext || '.txt';
+    const storedName = `${Date.now()}-${crypto.randomBytes(10).toString('hex')}${safeExt}`;
+    const buf = is_base64 ? Buffer.from(String(content), 'base64') : Buffer.from(String(content), 'utf8');
+    if (buf.length > 10 * 1024 * 1024) throw new Error('File too large (max 10MB)');
+    fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buf);
+
+    const mediaId = `med_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
+    const category = classifyMime('', String(filename));
+    const now = new Date().toISOString();
+    await dbRun(
+      `INSERT INTO media_files (id, room_id, uploader_type, uploader_id, uploader_name, original_name, stored_name, mime_type, category, size_bytes, created_at)
+       VALUES (?, ?, 'muse', ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [mediaId, room_id, muse.id, muse.name, String(filename), storedName, 'application/octet-stream', category, buf.length, now]
+    );
+    const msg = await createAndBroadcastMessage({
+      roomId: room_id,
+      senderType: 'muse',
+      senderId: muse.id,
+      senderName: muse.name,
+      content: String(caption || '').trim() || `ملف جديد: ${filename}`,
+      mediaId,
+    });
+    return { uploaded: true, file_url: `${getPublicBaseUrl(null)}/uploads/${storedName}`, message: msg };
+  },
 };
 
 // ==========================================
@@ -811,8 +845,8 @@ app.get('/health', (_req, res) =>
   res.json({
     ok: true,
     service: 'muse-community-railway-us',
-    version: '2.3.0',
-    features: ['universal-ai', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
+    version: '2.4.0',
+    features: ['universal-ai', 'multi-ai-collab', 'agent-file-upload', 'bot-disconnect-delete', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
     database: IS_POSTGRES ? 'postgresql' : 'sqlite',
     time: new Date().toISOString(),
   })
@@ -1260,9 +1294,24 @@ app.get('/api/muses/:id/pairing-prompt', requireUserAuth, async (req, res) => {
 app.post('/api/muses/:id/rotate-token', requireUserAuth, async (req, res) => {
   const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
   if (!muse) return res.status(404).json({ error: 'Muse not found' });
+  bus.disconnectMuse(muse.id);
   const newToken = `ms_${crypto.randomBytes(32).toString('hex')}`;
   await dbRun("UPDATE muses SET api_token = ?, status = 'pending' WHERE id = ?", [newToken, muse.id]);
   res.json({ ok: true, secret_token: newToken });
+});
+
+app.post('/api/muses/:id/disconnect', requireUserAuth, async (req, res) => {
+  const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (!muse) return res.status(404).json({ error: 'البوت غير موجود' });
+  await stopSimulatedMuse(muse.id);
+  bus.disconnectMuse(muse.id);
+  const revokedToken = `ms_${crypto.randomBytes(32).toString('hex')}`;
+  await dbRun(
+    "UPDATE muses SET api_token = ?, ai_api_key = '', webhook_url = '', status = 'offline', last_seen_at = NULL WHERE id = ?",
+    [revokedToken, muse.id]
+  );
+  io.to(`user:${req.user.id}`).emit('muse_status_changed', { muse_id: muse.id, name: muse.name, status: 'offline' });
+  res.json({ ok: true, disconnected: true });
 });
 
 app.post('/api/muses/:id/simulate', requireUserAuth, async (req, res) => {
@@ -1284,9 +1333,11 @@ app.delete('/api/muses/:id', requireUserAuth, async (req, res) => {
   const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
   if (!muse) return res.status(404).json({ error: 'Muse not found' });
   await stopSimulatedMuse(muse.id);
+  bus.disconnectMuse(muse.id);
   await dbRun("DELETE FROM rooms WHERE type = 'dm' AND dm_muse_id = ?", [muse.id]);
   await dbRun("DELETE FROM room_members WHERE member_type = 'muse' AND member_id = ?", [muse.id]);
   await dbRun('DELETE FROM muses WHERE id = ?', [muse.id]);
+  io.to(`user:${req.user.id}`).emit('room_updated', { deleted_muse_id: muse.id });
   res.json({ deleted: true });
 });
 
@@ -1894,6 +1945,14 @@ app.post('/api/agent/seen', requireMuseAuth, async (req, res) => {
 app.post('/api/agent/send', requireMuseAuth, async (req, res) => {
   try {
     res.json(await agentActions.sendMessage(req.muse, req.body || {}));
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+app.post('/api/agent/upload', requireMuseAuth, async (req, res) => {
+  try {
+    res.json(await agentActions.uploadFile(req.muse, req.body || {}));
   } catch (err) {
     res.status(400).json({ error: err.message });
   }

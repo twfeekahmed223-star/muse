@@ -246,6 +246,16 @@ class ApiService {
     return data['secret_token'] ?? '';
   }
 
+  Future<void> disconnectMuse(String museId) async {
+    final res = await _client.post(_uri('/api/muses/$museId/disconnect'), headers: _headers);
+    _parse(res);
+  }
+
+  Future<void> deleteMuse(String museId) async {
+    final res = await _client.delete(_uri('/api/muses/$museId'), headers: _headers);
+    _parse(res);
+  }
+
   Future<void> toggleMuseSimulator(String museId, bool enable) async {
     final res = await _client.post(
       _uri('/api/muses/$museId/simulate'),

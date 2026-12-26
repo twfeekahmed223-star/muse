@@ -157,6 +157,80 @@ class _HomeScreenState extends State<HomeScreen> {
     _loadRoomsOnly();
   }
 
+  Future<void> _showRoomLongPressMenu(ChatRoom room) async {
+    if (!room.isDm || room.dmMuseId == null) return;
+    final museId = room.dmMuseId!;
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                MuseAvatar(avatarKey: room.avatarKey, radius: 22),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(room.name, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+                ),
+              ],
+            ),
+            const Divider(height: 22),
+            ListTile(
+              leading: const Icon(Icons.link_off_rounded, color: AppColors.badgeAmber),
+              title: const Text('قطع الاتصال وإلغاء التوكن'),
+              subtitle: const Text('يمنع البوت من إرسال أي رسائل جديدة مع الاحتفاظ بالمحادثة'),
+              onTap: () async {
+                final messenger = ScaffoldMessenger.of(context);
+                Navigator.pop(ctx);
+                await ApiService.instance.disconnectMuse(museId);
+                await _loadRoomsOnly();
+                messenger.showSnackBar(
+                  SnackBar(content: Text('تم قطع اتصال "${room.name}" وإلغاء توكنه بنجاح')),
+                );
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.delete_outline_rounded, color: AppColors.badgeRed),
+              title: const Text('حذف البوت ومحادثته نهائياً', style: TextStyle(color: AppColors.badgeRed, fontWeight: FontWeight.w600)),
+              subtitle: const Text('يحذف البوت من حسابك ومن كل الجروبات ويقطع اتصاله للأبد'),
+              onTap: () async {
+                Navigator.pop(ctx);
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (dCtx) => AlertDialog(
+                    title: Text('حذف "${room.name}"؟'),
+                    content: const Text('سيتم حذف البوت نهائياً وإزالته من جميع الجروبات وإبطال توكن الاتصال الخاص به.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
+                      FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: AppColors.badgeRed),
+                        onPressed: () => Navigator.pop(dCtx, true),
+                        child: const Text('حذف نهائي'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await ApiService.instance.deleteMuse(museId);
+                  await _loadRoomsOnly();
+                  if (mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('تم حذف "${room.name}" نهائياً')),
+                    );
+                  }
+                }
+              },
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final me = ApiService.instance.currentUser;
@@ -388,6 +462,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 ),
                               ),
                               onTap: () => _openRoom(r),
+                              onLongPress: r.isDm ? () => _showRoomLongPressMenu(r) : null,
                             );
                           },
                         ),

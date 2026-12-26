@@ -319,16 +319,44 @@ class _ChatScreenState extends State<ChatScreen> {
             TextButton.icon(
               onPressed: () async {
                 final messenger = ScaffoldMessenger.of(context);
-                final newTok = await ApiService.instance.rotateMuseToken(museId);
-                await Clipboard.setData(ClipboardData(text: newTok));
+                await ApiService.instance.disconnectMuse(museId);
                 if (!ctx.mounted) return;
                 Navigator.pop(ctx);
                 messenger.showSnackBar(
-                  const SnackBar(content: Text('تم توليد توكن جديد وإلغاء القديم (تم النسخ)')),
+                  const SnackBar(content: Text('تم قطع الاتصال وإلغاء التوكن — لن يستطيع البوت الإرسال مجدداً')),
                 );
               },
-              icon: const Icon(Icons.refresh_rounded, color: AppColors.badgeRed, size: 18),
-              label: const Text('إلغاء التوكن القديم وتوليد توكن جديد', style: TextStyle(color: AppColors.badgeRed)),
+              icon: const Icon(Icons.link_off_rounded, color: AppColors.badgeAmber, size: 18),
+              label: const Text('قطع الاتصال (إيقاف البوت بدون حذف الشات)', style: TextStyle(color: AppColors.badgeAmber)),
+            ),
+            TextButton.icon(
+              onPressed: () async {
+                final navigator = Navigator.of(context);
+                final messenger = ScaffoldMessenger.of(context);
+                Navigator.pop(ctx);
+                final ok = await showDialog<bool>(
+                  context: context,
+                  builder: (dCtx) => AlertDialog(
+                    title: Text('حذف "${widget.room.name}" نهائياً؟'),
+                    content: const Text('سيتم حذف البوت وإزالته من جميع الجروبات وقطع اتصاله نهائياً.'),
+                    actions: [
+                      TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
+                      FilledButton(
+                        style: FilledButton.styleFrom(backgroundColor: AppColors.badgeRed),
+                        onPressed: () => Navigator.pop(dCtx, true),
+                        child: const Text('حذف نهائي'),
+                      ),
+                    ],
+                  ),
+                );
+                if (ok == true) {
+                  await ApiService.instance.deleteMuse(museId);
+                  messenger.showSnackBar(SnackBar(content: Text('تم حذف "${widget.room.name}" نهائياً')));
+                  navigator.pop();
+                }
+              },
+              icon: const Icon(Icons.delete_outline_rounded, color: AppColors.badgeRed, size: 18),
+              label: const Text('حذف البوت ومحادثته نهائياً', style: TextStyle(color: AppColors.badgeRed)),
             ),
           ],
         ),

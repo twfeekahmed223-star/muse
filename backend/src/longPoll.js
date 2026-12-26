@@ -117,6 +117,27 @@ class MuseRealtimeBus {
     const sses = (this.sseClients.get(museId) || new Set()).size;
     return polls + sses;
   }
+
+  disconnectMuse(museId) {
+    const waiters = this.pollWaiters.get(museId);
+    if (waiters) {
+      for (const w of waiters) {
+        clearTimeout(w.timer);
+        w.resolve([]);
+      }
+      this.pollWaiters.delete(museId);
+    }
+    const sseSet = this.sseClients.get(museId);
+    if (sseSet) {
+      for (const res of sseSet) {
+        try {
+          res.end();
+        } catch {}
+      }
+      this.sseClients.delete(museId);
+    }
+    this.pendingBuffers.delete(museId);
+  }
 }
 
 module.exports = new MuseRealtimeBus();

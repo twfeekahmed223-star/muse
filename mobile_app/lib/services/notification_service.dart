@@ -1,10 +1,11 @@
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
+import '../theme/app_theme.dart';
+
 /// WhatsApp-style Android/iOS Local Push Notification Service.
-/// Shows real heads-up system notifications with sound & vibration when:
-/// - A new message arrives in a chat you are not currently viewing (or app is in background)
-/// - You receive a new group invitation
+/// Uses proper transparent monochrome `ic_stat_muse` small icon tinted emerald
+/// + full-color `@mipmap/ic_launcher` large icon in the notification card.
 class NotificationService {
   NotificationService._();
   static final NotificationService instance = NotificationService._();
@@ -12,7 +13,6 @@ class NotificationService {
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   bool _initialized = false;
 
-  /// Currently open room ID (suppress banner for messages in the room already on screen while foregrounded).
   String? activeRoomId;
   bool isAppInForeground = true;
 
@@ -22,7 +22,7 @@ class NotificationService {
   Future<void> init() async {
     if (kIsWeb || _initialized) return;
     try {
-      const androidInit = AndroidInitializationSettings('@mipmap/ic_launcher');
+      const androidInit = AndroidInitializationSettings('ic_stat_muse');
       const iosInit = DarwinInitializationSettings();
       const settings = InitializationSettings(android: androidInit, iOS: iosInit);
       await _plugin.initialize(settings);
@@ -56,6 +56,9 @@ class NotificationService {
         android: AndroidNotificationDetails(
           _channelId,
           _channelName,
+          icon: 'ic_stat_muse',
+          color: AppColors.emerald,
+          largeIcon: const DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
           importance: Importance.max,
           priority: Priority.high,
           playSound: true,
@@ -81,6 +84,9 @@ class NotificationService {
         android: AndroidNotificationDetails(
           _channelId,
           _channelName,
+          icon: 'ic_stat_muse',
+          color: AppColors.emerald,
+          largeIcon: DrawableResourceAndroidBitmap('@mipmap/ic_launcher'),
           importance: Importance.max,
           priority: Priority.high,
           playSound: true,

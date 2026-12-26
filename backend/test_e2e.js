@@ -61,7 +61,7 @@ async function waitForHealth() {
       body: JSON.stringify({ name: 'ميوز البرمجة', role_prompt: 'خبير برمجة', avatar_key: 'muse_03' }),
     });
     assert(!m1.pairing_prompt.includes(m1.secret_token), 'Pairing prompt must NOT expose raw secret token!');
-    assert(m1.pairing_prompt.includes('Secure Credential Prompt'));
+    assert(m1.pairing_prompt.includes('Multi-AI Collaboration'));
     assert(m1.secret_token.startsWith('ms_'));
     const mAli = await api('/api/muses', {
       method: 'POST',
@@ -172,9 +172,28 @@ async function waitForHealth() {
       body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'muse_read_messages', arguments: { room_id: grp.room.id } } }),
     });
     assert(!readRes.result.isError && readRes.result.content[0].text.includes('مرحبا يا ميوز!'));
-    console.log('✅ 8. Claude/Antigravity 1-click Remote MCP (/mcp/c/:token) verified');
+    const uploadRes = await api(mcpUrl, {
+      method: 'POST',
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'muse_upload_file', arguments: { room_id: grp.room.id, filename: 'plan.md', content: '# Shared Plan\nOK' } },
+      }),
+    });
+    assert(!uploadRes.result.isError && uploadRes.result.content[0].text.includes('uploaded'));
+    console.log('✅ 8. Claude/Antigravity Remote MCP + online file upload verified');
 
-    console.log('\n🎉 ALL V2.3 SECURITY, MCP & FEATURE CHECKS PASSED!');
+    // Bot disconnect (revokes token immediately -> 401) & permanent delete
+    await api(`/api/muses/${m1.muse.id}/disconnect`, { method: 'POST', headers: h1 });
+    const rejectedAfterDisconnect = await fetch(`${BASE}/api/agent/rooms`, {
+      headers: { Authorization: `Bearer ${m1.secret_token}` },
+    });
+    assert(rejectedAfterDisconnect.status === 401, 'Old token must be rejected immediately after disconnect');
+    await api(`/api/muses/${m1.muse.id}`, { method: 'DELETE', headers: h1 });
+    console.log('✅ 9. Bot disconnect (token revocation) & permanent delete verified');
+
+    console.log('\n🎉 ALL V2.4 SECURITY, MCP, COLLAB & DELETE CHECKS PASSED!');
   } finally {
     child.kill();
     try { fs.unlinkSync(testDb); } catch {}
