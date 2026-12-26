@@ -17,6 +17,7 @@ class ConnectMuseScreen extends StatefulWidget {
 class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
   final _nameCtrl = TextEditingController();
   final _apiKeyCtrl = TextEditingController();
+  final _webhookCtrl = TextEditingController();
   String _selectedAvatar = 'muse_01';
   bool _showInstantApiKey = false;
 
@@ -53,6 +54,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
     _statusSub?.cancel();
     _nameCtrl.dispose();
     _apiKeyCtrl.dispose();
+    _webhookCtrl.dispose();
     super.dispose();
   }
 
@@ -65,15 +67,15 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
     }
     setState(() => _loading = true);
     try {
-      final hasKey = _apiKeyCtrl.text.trim().isNotEmpty;
+      final hasDirectPush = _apiKeyCtrl.text.trim().isNotEmpty || _webhookCtrl.text.trim().isNotEmpty;
       final res = await ApiService.instance.createMuse(
         name: _nameCtrl.text.trim(),
         rolePrompt: '',
         avatarKey: _selectedAvatar,
         aiApiKey: _apiKeyCtrl.text.trim(),
+        webhookUrl: _webhookCtrl.text.trim(),
       );
-      if (hasKey && mounted) {
-        // Direct instant server push is ready immediately -> open chat right away!
+      if (hasDirectPush && mounted) {
         Navigator.pop(context, res['dm_room']['id']?.toString());
         return;
       }
@@ -185,7 +187,7 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
                     const SizedBox(width: 6),
                     const Expanded(
                       child: Text(
-                        'ربط مباشر فوري بـ API Key (رد خلال 2-5 ثواني — اختياري)',
+                        'الربط الفوري المباشر: Webhook أو API Key (رد خلال 2-5 ثواني)',
                         style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: AppColors.emeraldDark),
                       ),
                     ),
@@ -196,18 +198,28 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
             if (_showInstantApiKey) ...[
               const SizedBox(height: 6),
               TextField(
+                controller: _webhookCtrl,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(
+                  labelText: 'Webhook URL (السيرفر يبعتله تنبيه فوري فور أي نشاط)',
+                  hintText: 'https://your-webhook-url.com/muse',
+                  prefixIcon: Icon(Icons.webhook_rounded),
+                ),
+              ),
+              const SizedBox(height: 10),
+              TextField(
                 controller: _apiKeyCtrl,
                 textDirection: TextDirection.ltr,
                 obscureText: true,
                 decoration: const InputDecoration(
-                  labelText: 'API Key (Gemini / OpenAI / Claude / Meta / OpenRouter)',
+                  labelText: 'أو API Key مباشر (Gemini / OpenAI / Claude / OpenRouter)',
                   hintText: 'AIza... أو sk-...',
                   prefixIcon: Icon(Icons.key_outlined),
                 ),
               ),
               const SizedBox(height: 4),
               const Text(
-                'السيرفر يتعرف تلقائياً على نوع المفتاح ويرسل له رسالتك في نفس اللحظة ليرد خلال 2-5 ثوانٍ.',
+                'السيرفر يدفع الرسالة فوراً للـ Webhook أو الـ API في نفس اللحظة بدون أي تأخير.',
                 style: TextStyle(fontSize: 11.5, color: AppColors.textSecondary),
               ),
             ],
@@ -218,7 +230,9 @@ class _ConnectMuseScreenState extends State<ConnectMuseScreen> {
               style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 15)),
               label: _loading
                   ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
-                  : Text(_apiKeyCtrl.text.trim().isNotEmpty ? 'إضافة وتشغيل فوري' : 'إنشاء وتجهيز برومبت الربط'),
+                  : Text((_apiKeyCtrl.text.trim().isNotEmpty || _webhookCtrl.text.trim().isNotEmpty)
+                      ? 'إضافة وتشغيل فوري'
+                      : 'إنشاء وتجهيز برومبت الربط'),
             ),
           ] else ...[
             Container(

@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/media_viewer_screen.dart';
 import '../widgets/muse_avatar.dart';
 
 class RoomInfoScreen extends StatefulWidget {
@@ -372,31 +373,6 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
     );
   }
 
-  void _openImageViewer(String url, String title) {
-    showDialog(
-      context: context,
-      builder: (_) => Dialog(
-        backgroundColor: Colors.black,
-        insetPadding: const EdgeInsets.all(12),
-        child: Stack(
-          children: [
-            InteractiveViewer(
-              child: Center(child: Image.network(url, fit: BoxFit.contain)),
-            ),
-            Positioned(
-              top: 8,
-              right: 8,
-              child: IconButton(
-                icon: const Icon(Icons.close, color: Colors.white),
-                onPressed: () => Navigator.pop(context),
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final room = _vault?['room'] as Map<String, dynamic>?;
@@ -624,19 +600,37 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
                             final item = media[i];
                             final url = ApiService.instance.resolveMediaUrl(item.url);
                             return GestureDetector(
-                              onTap: () => _openImageViewer(url, item.originalName),
+                              onTap: () => Navigator.push(
+                                context,
+                                MaterialPageRoute(
+                                  builder: (_) => item.isVideo
+                                      ? InAppVideoPlayerScreen(url: url, title: item.originalName)
+                                      : FullScreenImageScreen(url: url, title: item.originalName),
+                                ),
+                              ),
                               child: ClipRRect(
                                 borderRadius: BorderRadius.circular(10),
-                                child: Container(
-                                  color: Colors.white,
-                                  child: Image.network(
-                                    url,
-                                    fit: BoxFit.cover,
-                                    errorBuilder: (_, _, _) => Center(
-                                      child: Text(item.originalName, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11)),
-                                    ),
-                                  ),
-                                ),
+                                child: item.isVideo
+                                    ? Container(
+                                        color: const Color(0xFF111B21),
+                                        child: const Center(
+                                          child: CircleAvatar(
+                                            radius: 20,
+                                            backgroundColor: AppColors.emerald,
+                                            child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 26),
+                                          ),
+                                        ),
+                                      )
+                                    : Container(
+                                        color: Colors.white,
+                                        child: Image.network(
+                                          url,
+                                          fit: BoxFit.cover,
+                                          errorBuilder: (_, _, _) => Center(
+                                            child: Text(item.originalName, textAlign: TextAlign.center, style: const TextStyle(fontSize: 11)),
+                                          ),
+                                        ),
+                                      ),
                               ),
                             );
                           },

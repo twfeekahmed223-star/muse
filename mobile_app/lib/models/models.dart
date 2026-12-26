@@ -274,6 +274,7 @@ class MediaAttachment {
   });
 
   bool get isImage => category == 'image';
+  bool get isVideo => category == 'video';
   bool get isAudio => category == 'audio';
 
   factory MediaAttachment.fromJson(Map<String, dynamic> j) => MediaAttachment(

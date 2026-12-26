@@ -210,8 +210,7 @@ class _ChatScreenState extends State<ChatScreen> {
 
   Future<void> _startVoiceRecord() async {
     if (kIsWeb) {
-      // On web, fallback to picking an audio file
-      await _uploadFile(audioOnly: true);
+      await _uploadFile(fileType: FileType.audio, defaultCaption: 'رسالة صوتية');
       return;
     }
     try {
@@ -291,9 +290,9 @@ class _ChatScreenState extends State<ChatScreen> {
     }
   }
 
-  Future<void> _uploadFile({bool audioOnly = false}) async {
+  Future<void> _uploadFile({FileType fileType = FileType.any, String defaultCaption = ''}) async {
     final result = await FilePicker.platform.pickFiles(
-      type: audioOnly ? FileType.audio : FileType.any,
+      type: fileType,
       withData: true,
     );
     if (result == null || result.files.isEmpty) return;
@@ -309,7 +308,7 @@ class _ChatScreenState extends State<ChatScreen> {
         roomId: widget.room.id,
         filename: file.name,
         bytes: bytes,
-        caption: _msgCtrl.text.trim().isNotEmpty ? _msgCtrl.text.trim() : (audioOnly ? 'رسالة صوتية' : ''),
+        caption: _msgCtrl.text.trim().isNotEmpty ? _msgCtrl.text.trim() : defaultCaption,
       );
       _msgCtrl.clear();
       if (mounted && !_messages.any((m) => m.id == msg.id)) {
@@ -323,6 +322,48 @@ class _ChatScreenState extends State<ChatScreen> {
     } finally {
       if (mounted) setState(() => _sending = false);
     }
+  }
+
+  void _showAttachmentPickerSheet() {
+    showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+          children: [
+            _attachOption(ctx, Icons.photo_library_rounded, 'صورة', AppColors.emerald, () => _uploadFile(fileType: FileType.image)),
+            _attachOption(ctx, Icons.videocam_rounded, 'فيديو', AppColors.badgeBlue, () => _uploadFile(fileType: FileType.video)),
+            _attachOption(ctx, Icons.audiotrack_rounded, 'صوت', AppColors.badgeAmber, () => _uploadFile(fileType: FileType.audio, defaultCaption: 'رسالة صوتية')),
+            _attachOption(ctx, Icons.insert_drive_file_rounded, 'ملف', const Color(0xFF7C3AED), () => _uploadFile(fileType: FileType.any)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _attachOption(BuildContext ctx, IconData icon, String label, Color color, VoidCallback onPick) {
+    return InkWell(
+      onTap: () {
+        Navigator.pop(ctx);
+        onPick();
+      },
+      borderRadius: BorderRadius.circular(14),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          CircleAvatar(
+            radius: 26,
+            backgroundColor: color.withValues(alpha: 0.14),
+            child: Icon(icon, color: color, size: 26),
+          ),
+          const SizedBox(height: 6),
+          Text(label, style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
   }
 
   Future<void> _sendGroupLinkToMuse() async {
@@ -367,113 +408,183 @@ class _ChatScreenState extends State<ChatScreen> {
     if (museId == null) return;
     final res = await ApiService.instance.fetchPairingPrompt(museId);
     if (!mounted) return;
+    final webhookCtrl = TextEditingController(text: (res['muse']?['webhook_url'] ?? '').toString());
+    final apiKeyCtrl = TextEditingController();
 
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.white,
+      isScrollControlled: true,
       shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (ctx) => Padding(
-        padding: const EdgeInsets.all(18),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            const Text('إعدادات ربط الـ AI', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
-            const SizedBox(height: 14),
-            FilledButton.icon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                await Clipboard.setData(ClipboardData(text: res['pairing_prompt'] ?? ''));
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('تم نسخ برومبت الربط بالكامل'), backgroundColor: AppColors.emeraldDark),
-                );
-              },
-              icon: const Icon(Icons.copy_all_rounded),
-              style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
-              label: const Text('1) نسخ برومبت الربط'),
-            ),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                await Clipboard.setData(ClipboardData(text: res['secret_token'] ?? ''));
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('تم نسخ التوكن السري للنافذة الآمنة'), backgroundColor: AppColors.emeraldDark),
-                );
-              },
-              icon: const Icon(Icons.key_rounded),
-              style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 13)),
-              label: const Text('2) نسخ التوكن السري (للنافذة الآمنة)'),
-            ),
-            const SizedBox(height: 10),
-            FilledButton.icon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                await Clipboard.setData(ClipboardData(text: res['mcp_connector_url'] ?? ''));
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                messenger.showSnackBar(
-                  const SnackBar(
-                    content: Text('تم نسخ رابط MCP الجاهز — الصقه في Claude أو Antigravity'),
-                    backgroundColor: AppColors.emeraldDark,
-                  ),
-                );
-              },
-              icon: const Icon(Icons.extension_outlined),
-              style: FilledButton.styleFrom(
-                backgroundColor: AppColors.badgeBlue,
-                padding: const EdgeInsets.symmetric(vertical: 13),
+        padding: EdgeInsets.fromLTRB(18, 18, 18, MediaQuery.of(ctx).viewInsets.bottom + 20),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('إعدادات الاتصال الفوري و Webhook', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 12),
+              TextField(
+                controller: webhookCtrl,
+                textDirection: TextDirection.ltr,
+                decoration: const InputDecoration(
+                  labelText: 'Webhook URL (تنبيه فوري عند أي رسالة)',
+                  hintText: 'https://...',
+                  prefixIcon: Icon(Icons.webhook_rounded),
+                ),
               ),
-              label: const Text('3) نسخ رابط MCP الجاهز (Claude / Antigravity)'),
-            ),
-            const SizedBox(height: 8),
-            TextButton.icon(
-              onPressed: () async {
-                final messenger = ScaffoldMessenger.of(context);
-                await ApiService.instance.disconnectMuse(museId);
-                if (!ctx.mounted) return;
-                Navigator.pop(ctx);
-                messenger.showSnackBar(
-                  const SnackBar(content: Text('تم قطع الاتصال وإلغاء التوكن')),
-                );
-              },
-              icon: const Icon(Icons.link_off_rounded, color: AppColors.badgeAmber, size: 18),
-              label: const Text('قطع الاتصال (إيقاف البوت بدون حذف الشات)', style: TextStyle(color: AppColors.badgeAmber)),
-            ),
-            TextButton.icon(
-              onPressed: () async {
-                final navigator = Navigator.of(context);
-                final messenger = ScaffoldMessenger.of(context);
-                Navigator.pop(ctx);
-                final ok = await showDialog<bool>(
-                  context: context,
-                  builder: (dCtx) => AlertDialog(
-                    title: Text('حذف "${widget.room.name}" نهائياً؟'),
-                    content: const Text('سيتم حذف البوت وإزالته من جميع الجروبات وقطع اتصاله نهائياً.'),
-                    actions: [
-                      TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
-                      FilledButton(
-                        style: FilledButton.styleFrom(backgroundColor: AppColors.badgeRed),
-                        onPressed: () => Navigator.pop(dCtx, true),
-                        child: const Text('حذف نهائي'),
-                      ),
-                    ],
+              const SizedBox(height: 8),
+              TextField(
+                controller: apiKeyCtrl,
+                textDirection: TextDirection.ltr,
+                obscureText: true,
+                decoration: InputDecoration(
+                  labelText: res['muse']?['has_api_key'] == true
+                      ? 'تغيير API Key (مربوط حالياً ✅)'
+                      : 'API Key مباشر (رد فوري 2-5 ثواني)',
+                  hintText: 'AIza... أو sk-...',
+                  prefixIcon: const Icon(Icons.bolt_rounded),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () async {
+                        final messenger = ScaffoldMessenger.of(context);
+                        await ApiService.instance.updateMuseConfig(
+                          museId,
+                          webhookUrl: webhookCtrl.text.trim(),
+                          aiApiKey: apiKeyCtrl.text.trim().isNotEmpty ? apiKeyCtrl.text.trim() : null,
+                        );
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx);
+                        messenger.showSnackBar(
+                          const SnackBar(content: Text('تم حفظ إعدادات Webhook / API الفوري ✅'), backgroundColor: AppColors.emeraldDark),
+                        );
+                      },
+                      child: const Text('حفظ Webhook / API'),
+                    ),
                   ),
-                );
-                if (ok == true) {
-                  await ApiService.instance.deleteMuse(museId);
-                  messenger.showSnackBar(SnackBar(content: Text('تم حذف "${widget.room.name}" نهائياً')));
-                  navigator.pop();
-                }
-              },
-              icon: const Icon(Icons.delete_outline_rounded, color: AppColors.badgeRed, size: 18),
-              label: const Text('حذف البوت ومحادثته نهائياً', style: TextStyle(color: AppColors.badgeRed)),
-            ),
-          ],
+                  const SizedBox(width: 8),
+                  OutlinedButton(
+                    onPressed: () async {
+                      final messenger = ScaffoldMessenger.of(context);
+                      try {
+                        final ping = await ApiService.instance.testMuseWebhook(museId, webhookCtrl.text.trim());
+                        messenger.showSnackBar(
+                          SnackBar(
+                            content: Text(ping['ok'] == true
+                                ? 'الـ Webhook استجاب بنجاح (${ping['status']} — ${ping['latency_ms']}ms) ✅'
+                                : 'الـ Webhook رجّع خطأ ${ping['status']}'),
+                          ),
+                        );
+                      } catch (e) {
+                        messenger.showSnackBar(SnackBar(content: Text(e.toString().replaceFirst('Exception: ', ''))));
+                      }
+                    },
+                    child: const Text('اختبار'),
+                  ),
+                ],
+              ),
+              const Divider(height: 22),
+              FilledButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await Clipboard.setData(ClipboardData(text: res['pairing_prompt'] ?? ''));
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('تم نسخ برومبت الربط بالكامل'), backgroundColor: AppColors.emeraldDark),
+                  );
+                },
+                icon: const Icon(Icons.copy_all_rounded),
+                style: FilledButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                label: const Text('1) نسخ برومبت الربط'),
+              ),
+              const SizedBox(height: 8),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await Clipboard.setData(ClipboardData(text: res['secret_token'] ?? ''));
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('تم نسخ التوكن السري للنافذة الآمنة'), backgroundColor: AppColors.emeraldDark),
+                  );
+                },
+                icon: const Icon(Icons.key_rounded),
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(vertical: 12)),
+                label: const Text('2) نسخ التوكن السري (للنافذة الآمنة)'),
+              ),
+              const SizedBox(height: 8),
+              FilledButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await Clipboard.setData(ClipboardData(text: res['mcp_connector_url'] ?? ''));
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  messenger.showSnackBar(
+                    const SnackBar(
+                      content: Text('تم نسخ رابط MCP الجاهز — الصقه في Claude أو Antigravity'),
+                      backgroundColor: AppColors.emeraldDark,
+                    ),
+                  );
+                },
+                icon: const Icon(Icons.extension_outlined),
+                style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.badgeBlue,
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                label: const Text('3) نسخ رابط MCP الجاهز (Claude / Antigravity)'),
+              ),
+              const SizedBox(height: 6),
+              TextButton.icon(
+                onPressed: () async {
+                  final messenger = ScaffoldMessenger.of(context);
+                  await ApiService.instance.disconnectMuse(museId);
+                  if (!ctx.mounted) return;
+                  Navigator.pop(ctx);
+                  messenger.showSnackBar(
+                    const SnackBar(content: Text('تم قطع الاتصال وإلغاء التوكن')),
+                  );
+                },
+                icon: const Icon(Icons.link_off_rounded, color: AppColors.badgeAmber, size: 18),
+                label: const Text('قطع الاتصال (إيقاف البوت بدون حذف الشات)', style: TextStyle(color: AppColors.badgeAmber)),
+              ),
+              TextButton.icon(
+                onPressed: () async {
+                  final navigator = Navigator.of(context);
+                  final messenger = ScaffoldMessenger.of(context);
+                  Navigator.pop(ctx);
+                  final ok = await showDialog<bool>(
+                    context: context,
+                    builder: (dCtx) => AlertDialog(
+                      title: Text('حذف "${widget.room.name}" نهائياً؟'),
+                      content: const Text('سيتم حذف البوت وإزالته من جميع الجروبات وقطع اتصاله نهائياً.'),
+                      actions: [
+                        TextButton(onPressed: () => Navigator.pop(dCtx, false), child: const Text('إلغاء')),
+                        FilledButton(
+                          style: FilledButton.styleFrom(backgroundColor: AppColors.badgeRed),
+                          onPressed: () => Navigator.pop(dCtx, true),
+                          child: const Text('حذف نهائي'),
+                        ),
+                      ],
+                    ),
+                  );
+                  if (ok == true) {
+                    await ApiService.instance.deleteMuse(museId);
+                    messenger.showSnackBar(SnackBar(content: Text('تم حذف "${widget.room.name}" نهائياً')));
+                    navigator.pop();
+                  }
+                },
+                icon: const Icon(Icons.delete_outline_rounded, color: AppColors.badgeRed, size: 18),
+                label: const Text('حذف البوت ومحادثته نهائياً', style: TextStyle(color: AppColors.badgeRed)),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -777,14 +888,9 @@ class _ChatScreenState extends State<ChatScreen> {
                                   ),
                                 ),
                                 IconButton(
-                                  tooltip: 'رفع ملف صوتي',
-                                  onPressed: _sending ? null : () => _uploadFile(audioOnly: true),
-                                  icon: const Icon(Icons.audiotrack_rounded, color: AppColors.textSecondary, size: 20),
-                                ),
-                                IconButton(
-                                  tooltip: 'إرفاق صورة أو ملف',
-                                  onPressed: _sending ? null : () => _uploadFile(),
-                                  icon: const Icon(Icons.attach_file_rounded, color: AppColors.textSecondary, size: 21),
+                                  tooltip: 'إرفاق صورة / فيديو / صوت / ملف',
+                                  onPressed: _sending ? null : _showAttachmentPickerSheet,
+                                  icon: const Icon(Icons.attach_file_rounded, color: AppColors.textSecondary, size: 22),
                                 ),
                               ],
                             ),

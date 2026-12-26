@@ -5,6 +5,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import 'media_viewer_screen.dart';
 import 'muse_avatar.dart';
 
 const kReactionEmojis = ['❤️', '👍', '👎', '😂', '🔥', '👀', '✅'];
@@ -250,17 +251,92 @@ class MessageBubble extends StatelessWidget {
     if (media.isImage) {
       return Padding(
         padding: const EdgeInsets.only(bottom: 6),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: Image.network(
-            fullUrl,
-            height: 185,
+        child: GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => FullScreenImageScreen(url: fullUrl, title: media.originalName)),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(10),
+            child: Image.network(
+              fullUrl,
+              height: 190,
+              width: 240,
+              fit: BoxFit.cover,
+              loadingBuilder: (_, child, progress) {
+                if (progress == null) return child;
+                return Container(
+                  height: 150,
+                  width: 240,
+                  color: AppColors.surfaceGray,
+                  child: const Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                );
+              },
+              errorBuilder: (_, _, _) => Container(
+                padding: const EdgeInsets.all(14),
+                color: AppColors.surfaceGray,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.image_outlined, color: AppColors.emeraldDark),
+                    const SizedBox(width: 8),
+                    Flexible(child: Text(media.originalName, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    if (media.isVideo) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 6),
+        child: GestureDetector(
+          onTap: () => Navigator.push(
+            context,
+            MaterialPageRoute(builder: (_) => InAppVideoPlayerScreen(url: fullUrl, title: media.originalName)),
+          ),
+          child: Container(
             width: 240,
-            fit: BoxFit.cover,
-            errorBuilder: (_, _, _) => Container(
-              padding: const EdgeInsets.all(12),
-              color: AppColors.surfaceGray,
-              child: Text(media.originalName),
+            height: 145,
+            decoration: BoxDecoration(
+              color: const Color(0xFF111B21),
+              borderRadius: BorderRadius.circular(12),
+            ),
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                const CircleAvatar(
+                  radius: 26,
+                  backgroundColor: Color(0xCC00A884),
+                  child: Icon(Icons.play_arrow_rounded, color: Colors.white, size: 34),
+                ),
+                Positioned(
+                  left: 10,
+                  right: 10,
+                  bottom: 8,
+                  child: Row(
+                    children: [
+                      const Icon(Icons.videocam_rounded, color: Colors.white70, size: 16),
+                      const SizedBox(width: 5),
+                      Expanded(
+                        child: Text(
+                          media.originalName,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(color: Colors.white, fontSize: 11.5, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      Text(
+                        '${(media.sizeBytes / (1024 * 1024)).toStringAsFixed(1)} MB',
+                        style: const TextStyle(color: Colors.white70, fontSize: 10.5),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
             ),
           ),
         ),

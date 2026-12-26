@@ -89,18 +89,94 @@ const joinLimiter = createRateLimiter({ windowMs: 5 * 60 * 1000, max: 30, label:
 
 app.use(cors());
 app.use(express.json({ limit: '15mb' }));
-app.use(
-  '/uploads',
-  express.static(UPLOADS_DIR, {
-    setHeaders: (res, filePath) => {
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      const ext = path.extname(filePath).toLowerCase();
-      if (!['.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.mp3', '.wav', '.m4a', '.pdf'].includes(ext)) {
-        res.setHeader('Content-Disposition', 'attachment');
+
+// Persistent Media & Video Streaming Server (Disk cache + PostgreSQL media_blobs fallback + HTTP Range support!)
+app.get('/uploads/:storedName', async (req, res) => {
+  try {
+    const safeName = path.basename(String(req.params.storedName || ''));
+    if (!safeName || safeName.includes('..')) return res.status(400).end();
+
+    const fullPath = path.join(UPLOADS_DIR, safeName);
+    let mimeType = '';
+    const ext = path.extname(safeName).toLowerCase();
+    const mimeByExt = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.webp': 'image/webp',
+      '.mp4': 'video/mp4',
+      '.mov': 'video/quicktime',
+      '.webm': 'video/webm',
+      '.mkv': 'video/x-matroska',
+      '.m4a': 'audio/mp4',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.aac': 'audio/aac',
+      '.pdf': 'application/pdf',
+    };
+
+    // If container disk was wiped on Railway redeploy, restore transparently from PostgreSQL media_blobs!
+    if (!fs.existsSync(fullPath)) {
+      const blob = await dbGet('SELECT mime_type, data_base64 FROM media_blobs WHERE stored_name = ?', [safeName]);
+      if (!blob) return res.status(404).json({ error: 'File not found' });
+      mimeType = blob.mime_type || mimeByExt[ext] || 'application/octet-stream';
+      const buf = Buffer.from(blob.data_base64, 'base64');
+      try {
+        fs.writeFileSync(fullPath, buf);
+      } catch {}
+    }
+
+    const stat = fs.statSync(fullPath);
+    const total = stat.size;
+    if (!mimeType) {
+      const meta = await dbGet('SELECT mime_type FROM media_files WHERE stored_name = ?', [safeName]);
+      mimeType = meta?.mime_type || mimeByExt[ext] || 'application/octet-stream';
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Cache-Control', 'public, max-age=31536000');
+    res.setHeader('Content-Type', mimeType);
+    if (!mimeByExt[ext]) {
+      res.setHeader('Content-Disposition', 'attachment');
+    }
+
+    const range = req.headers.range;
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : total - 1;
+      if (isNaN(start) || isNaN(end) || start >= total || end >= total || start > end) {
+        res.status(416).setHeader('Content-Range', `bytes */${total}`).end();
+        return;
       }
-    },
-  })
-);
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', end - start + 1);
+      fs.createReadStream(fullPath, { start, end }).pipe(res);
+    } else {
+      res.setHeader('Content-Length', total);
+      fs.createReadStream(fullPath).pipe(res);
+    }
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to serve file' });
+  }
+});
+
+async function persistUploadedBlob(storedName, mimeType, filePath) {
+  try {
+    const buf = fs.readFileSync(filePath);
+    if (buf.length <= 20 * 1024 * 1024) {
+      await dbRun(
+        `INSERT INTO media_blobs (stored_name, mime_type, data_base64, created_at)
+         VALUES (?, ?, ?, ?) ON CONFLICT (stored_name) DO NOTHING`,
+        [storedName, mimeType || 'application/octet-stream', buf.toString('base64'), new Date().toISOString()]
+      );
+    }
+  } catch {}
+}
 
 const BLOCKED_EXTENSIONS = new Set(['.html', '.htm', '.js', '.mjs', '.cjs', '.svg', '.exe', '.bat', '.cmd', '.sh', '.ps1']);
 const storage = multer.diskStorage({
@@ -347,13 +423,71 @@ async function createAndBroadcastMessage({
         callDirectAi(muse, eventPayload, agentActions).catch(() => {});
       }
 
-      // Direct instant webhook push
+      // Direct instant Webhook Activity Push (<50ms wake-up + optional instant inline reply!)
       if (muse.webhook_url && muse.webhook_url.trim()) {
-        fetch(muse.webhook_url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Muse-Token': muse.api_token },
-          body: JSON.stringify(eventPayload),
-        }).catch(() => {});
+        const baseUrl = getPublicBaseUrl(null);
+        const webhookPayload = {
+          ...eventPayload,
+          wake_up: true,
+          activity_notice: `نشاط جديد في ${room.name} من ${senderName}`,
+          reply_endpoint: `${baseUrl}/api/agent/send`,
+          messages_endpoint: `${baseUrl}/api/agent/messages`,
+          mcp_url: `${baseUrl}/mcp/c/${muse.api_token}`,
+        };
+        (async () => {
+          try {
+            // Immediately show green checkmarks + typing while webhook processes
+            await agentActions.markSeen(muse, { room_id: roomId, is_typing: true });
+            const controller = new AbortController();
+            const t = setTimeout(() => controller.abort(), 25000);
+            const whRes = await fetch(muse.webhook_url.trim(), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                'X-Muse-Token': muse.api_token,
+                'X-Muse-Event': 'new_message',
+              },
+              signal: controller.signal,
+              body: JSON.stringify(webhookPayload),
+            });
+            clearTimeout(t);
+            // If webhook returns { reply / content } directly in its JSON response, post it IMMEDIATELY!
+            const textBody = await whRes.text();
+            try {
+              const parsed = JSON.parse(textBody);
+              const syncReply = parsed?.reply || parsed?.content || parsed?.message;
+              if (typeof syncReply === 'string' && syncReply.trim()) {
+                await agentActions.sendMessage(muse, {
+                  room_id: roomId,
+                  content: syncReply.trim(),
+                  reply_to_id: hydrated.id,
+                  react_emoji: parsed?.react_emoji || null,
+                });
+                return;
+              }
+            } catch {}
+            // Clear typing if webhook didn't return an inline reply (it may reply asynchronously via /api/agent/send)
+            setTimeout(() => {
+              io.to(`room:${roomId}`).emit('typing_status', {
+                room_id: roomId,
+                sender_type: 'muse',
+                sender_id: muse.id,
+                sender_name: muse.name,
+                is_typing: false,
+                state: 'idle',
+              });
+            }, 6000);
+          } catch {
+            io.to(`room:${roomId}`).emit('typing_status', {
+              room_id: roomId,
+              sender_type: 'muse',
+              sender_id: muse.id,
+              sender_name: muse.name,
+              is_typing: false,
+              state: 'idle',
+            });
+          }
+        })();
       }
     }
 
@@ -818,6 +952,7 @@ const agentActions = {
     const buf = is_base64 ? Buffer.from(String(content), 'base64') : Buffer.from(String(content), 'utf8');
     if (buf.length > 10 * 1024 * 1024) throw new Error('File too large (max 10MB)');
     fs.writeFileSync(path.join(UPLOADS_DIR, storedName), buf);
+    await persistUploadedBlob(storedName, 'application/octet-stream', path.join(UPLOADS_DIR, storedName));
 
     const mediaId = `med_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
     const category = classifyMime('', String(filename));
@@ -846,8 +981,8 @@ app.get('/health', (_req, res) =>
   res.json({
     ok: true,
     service: 'muse-community-railway-us',
-    version: '2.5.0',
-    features: ['universal-ai', 'voice-notes', 'custom-avatars', 'multi-ai-collab', 'agent-file-upload', 'bot-disconnect-delete', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
+    version: '2.6.0',
+    features: ['universal-ai', 'persistent-media-blobs', 'video-streaming', 'instant-webhook-push', 'voice-notes', 'custom-avatars', 'multi-ai-collab', 'agent-file-upload', 'bot-disconnect-delete', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
     database: IS_POSTGRES ? 'postgresql' : 'sqlite',
     time: new Date().toISOString(),
   })
@@ -1054,6 +1189,7 @@ app.post('/api/auth/me/avatar', requireUserAuth, upload.single('file'), async (r
   const cat = classifyMime(req.file.mimetype, req.file.originalname);
   if (cat !== 'image') return res.status(400).json({ error: 'يرجى اختيار ملف صورة فقط' });
   const avatarUrl = `/uploads/${req.file.filename}`;
+  await persistUploadedBlob(req.file.filename, req.file.mimetype, req.file.path);
   await dbRun('UPDATE users SET avatar_url = ? WHERE id = ?', [avatarUrl, req.user.id]);
   const updated = await dbGet('SELECT * FROM users WHERE id = ?', [req.user.id]);
   res.json({ user: sanitizeUser(updated) });
@@ -1285,12 +1421,50 @@ app.get('/api/muses/:id/pairing-prompt', requireUserAuth, async (req, res) => {
   const dmRoom = await dbGet("SELECT * FROM rooms WHERE type = 'dm' AND dm_muse_id = ?", [muse.id]);
   const baseUrl = getPublicBaseUrl(req);
   res.json({
-    muse: { id: muse.id, name: muse.name, handle: muse.handle, status: muse.status, avatar_key: muse.avatar_key || 'muse_01' },
+    muse: {
+      id: muse.id,
+      name: muse.name,
+      handle: muse.handle,
+      status: muse.status,
+      avatar_key: muse.avatar_key || 'muse_01',
+      webhook_url: muse.webhook_url || '',
+      has_api_key: Boolean(muse.ai_api_key && muse.ai_api_key.trim()),
+    },
     dm_room_id: dmRoom ? dmRoom.id : null,
     pairing_prompt: buildPairingPrompt({ baseUrl, muse, owner: req.user, dmRoom }),
     secret_token: muse.api_token,
     mcp_connector_url: `${baseUrl}/mcp/c/${muse.api_token}`,
   });
+});
+
+app.post('/api/muses/:id/test-webhook', requireUserAuth, async (req, res) => {
+  const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (!muse) return res.status(404).json({ error: 'غير موجود' });
+  const targetUrl = String(req.body?.webhook_url || muse.webhook_url || '').trim();
+  if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
+    return res.status(400).json({ error: 'أدخل رابط Webhook صحيح يبدأ بـ https://' });
+  }
+  const t0 = Date.now();
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const r = await fetch(targetUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Muse-Token': muse.api_token, 'X-Muse-Event': 'ping' },
+      signal: controller.signal,
+      body: JSON.stringify({
+        event: 'ping',
+        wake_up: true,
+        muse_id: muse.id,
+        muse_name: muse.name,
+        message: 'اختبار اتصال Webhook الفوري من Muse Community',
+      }),
+    });
+    clearTimeout(timer);
+    res.json({ ok: r.ok, status: r.status, latency_ms: Date.now() - t0 });
+  } catch (err) {
+    res.status(502).json({ ok: false, error: err.message, latency_ms: Date.now() - t0 });
+  }
 });
 
 app.post('/api/muses/:id/rotate-token', requireUserAuth, async (req, res) => {
@@ -1334,7 +1508,7 @@ app.post('/api/muses/:id/simulate', requireUserAuth, async (req, res) => {
 app.patch('/api/muses/:id', requireUserAuth, async (req, res) => {
   const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
   if (!muse) return res.status(404).json({ error: 'غير موجود' });
-  const { name, avatar_key } = req.body || {};
+  const { name, avatar_key, webhook_url, ai_api_key, ai_base_url, ai_model } = req.body || {};
   if (name && String(name).trim().length >= 1) {
     const clean = String(name).trim();
     await dbRun('UPDATE muses SET name = ? WHERE id = ?', [clean, muse.id]);
@@ -1345,6 +1519,26 @@ app.patch('/api/muses/:id', requireUserAuth, async (req, res) => {
     await dbRun("UPDATE muses SET avatar_key = ?, avatar_url = '' WHERE id = ?", [k, muse.id]);
     await dbRun("UPDATE rooms SET avatar_key = ?, avatar_url = '' WHERE type = 'dm' AND dm_muse_id = ?", [k, muse.id]);
   }
+  if (webhook_url !== undefined) {
+    const cleanWh = String(webhook_url).trim();
+    await dbRun('UPDATE muses SET webhook_url = ? WHERE id = ?', [cleanWh, muse.id]);
+    if (cleanWh) {
+      await dbRun("UPDATE muses SET status = 'online', last_seen_at = ? WHERE id = ?", [new Date().toISOString(), muse.id]);
+    }
+  }
+  if (ai_api_key !== undefined) {
+    const cleanKey = String(ai_api_key).trim();
+    await dbRun('UPDATE muses SET ai_api_key = ? WHERE id = ?', [cleanKey, muse.id]);
+    if (cleanKey) {
+      await dbRun("UPDATE muses SET status = 'online', last_seen_at = ? WHERE id = ?", [new Date().toISOString(), muse.id]);
+    }
+  }
+  if (ai_base_url !== undefined) {
+    await dbRun('UPDATE muses SET ai_base_url = ? WHERE id = ?', [String(ai_base_url).trim(), muse.id]);
+  }
+  if (ai_model !== undefined) {
+    await dbRun('UPDATE muses SET ai_model = ? WHERE id = ?', [String(ai_model).trim(), muse.id]);
+  }
   const updated = await dbGet('SELECT * FROM muses WHERE id = ?', [muse.id]);
   res.json({ ok: true, muse: updated });
 });
@@ -1354,6 +1548,7 @@ app.post('/api/muses/:id/avatar', requireUserAuth, upload.single('file'), async 
   if (!muse) return res.status(404).json({ error: 'غير موجود' });
   if (!req.file) return res.status(400).json({ error: 'اختر صورة أولاً' });
   const avatarUrl = `/uploads/${req.file.filename}`;
+  await persistUploadedBlob(req.file.filename, req.file.mimetype, req.file.path);
   await dbRun('UPDATE muses SET avatar_url = ? WHERE id = ?', [avatarUrl, muse.id]);
   await dbRun("UPDATE rooms SET avatar_url = ? WHERE type = 'dm' AND dm_muse_id = ?", [avatarUrl, muse.id]);
   res.json({ ok: true, avatar_url: avatarUrl });
@@ -1391,6 +1586,7 @@ app.post('/api/rooms/:roomId/avatar', requireUserAuth, upload.single('file'), as
   }
   if (!req.file) return res.status(400).json({ error: 'اختر صورة أولاً' });
   const avatarUrl = `/uploads/${req.file.filename}`;
+  await persistUploadedBlob(req.file.filename, req.file.mimetype, req.file.path);
   await dbRun('UPDATE rooms SET avatar_url = ? WHERE id = ?', [avatarUrl, roomId]);
   const room = await dbGet('SELECT type, dm_muse_id FROM rooms WHERE id = ?', [roomId]);
   if (room?.type === 'dm' && room.dm_muse_id) {
@@ -1865,6 +2061,7 @@ app.post('/api/rooms/:roomId/upload', requireUserAuth, upload.single('file'), as
 
   const mediaId = `med_${uuidv4().replace(/-/g, '').slice(0, 12)}`;
   const category = classifyMime(req.file.mimetype, req.file.originalname);
+  await persistUploadedBlob(req.file.filename, req.file.mimetype, req.file.path);
 
   await dbRun(
     `INSERT INTO media_files (id, room_id, uploader_type, uploader_id, uploader_name, original_name, stored_name, mime_type, category, size_bytes, created_at)

@@ -221,6 +221,7 @@ class ApiService {
     required String rolePrompt,
     required String avatarKey,
     String aiApiKey = '',
+    String webhookUrl = '',
   }) async {
     final res = await _client.post(
       _uri('/api/muses'),
@@ -230,7 +231,29 @@ class ApiService {
         'role_prompt': rolePrompt,
         'avatar_key': avatarKey,
         if (aiApiKey.trim().isNotEmpty) 'ai_api_key': aiApiKey.trim(),
+        if (webhookUrl.trim().isNotEmpty) 'webhook_url': webhookUrl.trim(),
       }),
+    );
+    return _parse(res);
+  }
+
+  Future<void> updateMuseConfig(String museId, {String? webhookUrl, String? aiApiKey}) async {
+    final res = await _client.patch(
+      _uri('/api/muses/$museId'),
+      headers: _headers,
+      body: jsonEncode({
+        'webhook_url': ?webhookUrl,
+        'ai_api_key': ?aiApiKey,
+      }),
+    );
+    _parse(res);
+  }
+
+  Future<Map<String, dynamic>> testMuseWebhook(String museId, String webhookUrl) async {
+    final res = await _client.post(
+      _uri('/api/muses/$museId/test-webhook'),
+      headers: _headers,
+      body: jsonEncode({'webhook_url': webhookUrl.trim()}),
     );
     return _parse(res);
   }
