@@ -482,6 +482,7 @@ async function buildRoomVault(roomId, reqBaseUrl) {
     room: {
       ...room,
       avatar_key: room.avatar_key || 'muse_01',
+      avatar_url: room.avatar_url || '',
       invite_url: cleanBase ? `${cleanBase}/join/${room.invite_code}` : `/join/${room.invite_code}`,
       deep_link: `musehub://join/${room.invite_code}`,
     },
@@ -705,7 +706,7 @@ const agentActions = {
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `تم انضمام ميوز ${muse.name}`,
+        content: `انضم ${muse.name} (AI) إلى الجروب`,
       });
 
       io.to(`room:${room.id}`).emit('member_joined', {
@@ -845,8 +846,8 @@ app.get('/health', (_req, res) =>
   res.json({
     ok: true,
     service: 'muse-community-railway-us',
-    version: '2.4.0',
-    features: ['universal-ai', 'multi-ai-collab', 'agent-file-upload', 'bot-disconnect-delete', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
+    version: '2.5.0',
+    features: ['universal-ai', 'voice-notes', 'custom-avatars', 'multi-ai-collab', 'agent-file-upload', 'bot-disconnect-delete', 'direct-push', 'claude-mcp-connector', 'green-checkmarks', 'unread-badges', 'notifications', 'roles', 'invites', 'profile-avatar'],
     database: IS_POSTGRES ? 'postgresql' : 'sqlite',
     time: new Date().toISOString(),
   })
@@ -1177,6 +1178,7 @@ app.get('/api/muses', requireUserAuth, async (req, res) => {
       handle: m.handle,
       role_prompt: m.role_prompt,
       avatar_key: m.avatar_key || 'muse_01',
+      avatar_url: m.avatar_url || '',
       avatar_emoji: m.avatar_emoji || 'muse_01',
       avatar_color: m.avatar_color,
       status: m.status,
@@ -1329,6 +1331,74 @@ app.post('/api/muses/:id/simulate', requireUserAuth, async (req, res) => {
   }
 });
 
+app.patch('/api/muses/:id', requireUserAuth, async (req, res) => {
+  const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (!muse) return res.status(404).json({ error: 'غير موجود' });
+  const { name, avatar_key } = req.body || {};
+  if (name && String(name).trim().length >= 1) {
+    const clean = String(name).trim();
+    await dbRun('UPDATE muses SET name = ? WHERE id = ?', [clean, muse.id]);
+    await dbRun("UPDATE rooms SET name = ? WHERE type = 'dm' AND dm_muse_id = ?", [clean, muse.id]);
+  }
+  if (avatar_key && /^muse_\d{2}$/.test(String(avatar_key))) {
+    const k = String(avatar_key);
+    await dbRun("UPDATE muses SET avatar_key = ?, avatar_url = '' WHERE id = ?", [k, muse.id]);
+    await dbRun("UPDATE rooms SET avatar_key = ?, avatar_url = '' WHERE type = 'dm' AND dm_muse_id = ?", [k, muse.id]);
+  }
+  const updated = await dbGet('SELECT * FROM muses WHERE id = ?', [muse.id]);
+  res.json({ ok: true, muse: updated });
+});
+
+app.post('/api/muses/:id/avatar', requireUserAuth, upload.single('file'), async (req, res) => {
+  const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
+  if (!muse) return res.status(404).json({ error: 'غير موجود' });
+  if (!req.file) return res.status(400).json({ error: 'اختر صورة أولاً' });
+  const avatarUrl = `/uploads/${req.file.filename}`;
+  await dbRun('UPDATE muses SET avatar_url = ? WHERE id = ?', [avatarUrl, muse.id]);
+  await dbRun("UPDATE rooms SET avatar_url = ? WHERE type = 'dm' AND dm_muse_id = ?", [avatarUrl, muse.id]);
+  res.json({ ok: true, avatar_url: avatarUrl });
+});
+
+app.patch('/api/rooms/:roomId', requireUserAuth, async (req, res) => {
+  const { roomId } = req.params;
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!['owner', 'admin'].includes(myRole)) {
+    return res.status(403).json({ error: 'فقط مالك الجروب أو المشرف يمكنه تعديل بيانات الجروب' });
+  }
+  const { name, description, avatar_key } = req.body || {};
+  if (name && String(name).trim()) {
+    await dbRun('UPDATE rooms SET name = ? WHERE id = ?', [String(name).trim(), roomId]);
+  }
+  if (description !== undefined) {
+    await dbRun('UPDATE rooms SET description = ? WHERE id = ?', [String(description).trim(), roomId]);
+  }
+  if (avatar_key && /^muse_\d{2}$/.test(String(avatar_key))) {
+    const k = String(avatar_key);
+    await dbRun("UPDATE rooms SET avatar_key = ?, avatar_url = '' WHERE id = ?", [k, roomId]);
+    const room = await dbGet('SELECT type, dm_muse_id FROM rooms WHERE id = ?', [roomId]);
+    if (room?.type === 'dm' && room.dm_muse_id) {
+      await dbRun("UPDATE muses SET avatar_key = ?, avatar_url = '' WHERE id = ?", [k, room.dm_muse_id]);
+    }
+  }
+  res.json({ ok: true });
+});
+
+app.post('/api/rooms/:roomId/avatar', requireUserAuth, upload.single('file'), async (req, res) => {
+  const { roomId } = req.params;
+  const myRole = await getMemberRole(roomId, 'user', req.user.id);
+  if (!['owner', 'admin'].includes(myRole)) {
+    return res.status(403).json({ error: 'فقط مالك الجروب أو المشرف يمكنه تغيير صورة الجروب' });
+  }
+  if (!req.file) return res.status(400).json({ error: 'اختر صورة أولاً' });
+  const avatarUrl = `/uploads/${req.file.filename}`;
+  await dbRun('UPDATE rooms SET avatar_url = ? WHERE id = ?', [avatarUrl, roomId]);
+  const room = await dbGet('SELECT type, dm_muse_id FROM rooms WHERE id = ?', [roomId]);
+  if (room?.type === 'dm' && room.dm_muse_id) {
+    await dbRun('UPDATE muses SET avatar_url = ? WHERE id = ?', [avatarUrl, room.dm_muse_id]);
+  }
+  res.json({ ok: true, avatar_url: avatarUrl });
+});
+
 app.delete('/api/muses/:id', requireUserAuth, async (req, res) => {
   const muse = await dbGet('SELECT * FROM muses WHERE id = ? AND owner_id = ?', [req.params.id, req.user.id]);
   if (!muse) return res.status(404).json({ error: 'Muse not found' });
@@ -1369,6 +1439,7 @@ app.get('/api/rooms', requireUserAuth, async (req, res) => {
     detailed.push({
       ...r,
       avatar_key: r.avatar_key || dmMuse?.avatar_key || 'muse_01',
+      avatar_url: r.avatar_url || dmMuse?.avatar_url || '',
       invite_url: `${baseUrl}/join/${r.invite_code}`,
       invite_prompt: r.type === 'group' ? buildGroupInviteMessage({ baseUrl, room: r }) : null,
       dm_muse: dmMuse || null,
@@ -1425,7 +1496,7 @@ app.post('/api/rooms/group', requireUserAuth, async (req, res) => {
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `تم انضمام ميوز ${muse.name}`,
+        content: `انضم ${muse.name} (AI) إلى الجروب`,
       });
     }
   }
@@ -1530,7 +1601,7 @@ app.post('/api/rooms/:roomId/invite-member', requireUserAuth, async (req, res) =
         senderType: 'system',
         senderId: 'system',
         senderName: 'النظام',
-        content: `تم انضمام ميوز ${muse.name}`,
+        content: `انضم ${muse.name} (AI) إلى الجروب`,
       });
     }
     return res.json({ added: true, members: await getRoomMembersDetailed(roomId) });

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../services/api_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/developer_contact_footer.dart';
 import 'home_screen.dart';
 
 class AuthScreen extends StatefulWidget {
@@ -216,6 +217,7 @@ class _AuthScreenState extends State<AuthScreen> {
           ),
         ),
       ),
+      bottomNavigationBar: const SafeArea(top: false, child: DeveloperContactFooter()),
     );
   }
 }

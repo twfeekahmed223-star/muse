@@ -1,9 +1,11 @@
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../models/models.dart';
 import '../services/api_service.dart';
 import '../theme/app_theme.dart';
+import 'muse_avatar.dart';
 
 const kReactionEmojis = ['❤️', '👍', '👎', '😂', '🔥', '👀', '✅'];
 
@@ -29,6 +31,8 @@ class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final bool isMe;
   final bool isGroup;
+  final String? senderAvatarKey;
+  final String? senderAvatarUrl;
   final void Function(String emoji) onReact;
   final VoidCallback onReply;
 
@@ -37,6 +41,8 @@ class MessageBubble extends StatelessWidget {
     required this.message,
     required this.isMe,
     this.isGroup = false,
+    this.senderAvatarKey,
+    this.senderAvatarUrl,
     required this.onReact,
     required this.onReply,
   });
@@ -74,120 +80,144 @@ class MessageBubble extends StatelessWidget {
       grouped.putIfAbsent(r.emoji, () => []).add(r);
     }
 
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
-      child: Column(
-        crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
-        children: [
-          GestureDetector(
-            onLongPress: () => _showReactionSheet(context),
-            onDoubleTap: () => onReact('❤️'),
-            child: Container(
-              constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.78),
-              padding: const EdgeInsets.fromLTRB(11, 7, 11, 6),
-              decoration: BoxDecoration(
-                color: bubbleColor,
-                borderRadius: BorderRadius.only(
-                  topLeft: const Radius.circular(14),
-                  topRight: const Radius.circular(14),
-                  bottomLeft: Radius.circular(isMe ? 14 : 3),
-                  bottomRight: Radius.circular(isMe ? 3 : 14),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.05),
-                    blurRadius: 3,
-                    offset: const Offset(0, 1),
-                  ),
-                ],
+    final bubbleColumn = Column(
+      crossAxisAlignment: isMe ? CrossAxisAlignment.end : CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          onLongPress: () => _showReactionSheet(context),
+          onDoubleTap: () => onReact('❤️'),
+          child: Container(
+            constraints: BoxConstraints(maxWidth: MediaQuery.of(context).size.width * 0.74),
+            padding: const EdgeInsets.fromLTRB(11, 7, 11, 6),
+            decoration: BoxDecoration(
+              color: bubbleColor,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(14),
+                topRight: const Radius.circular(14),
+                bottomLeft: Radius.circular(isMe ? 14 : 3),
+                bottomRight: Radius.circular(isMe ? 3 : 14),
               ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  if (!isMe && isGroup)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 3),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            message.senderName,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
-                              fontSize: 12.5,
-                              color: isMuse ? AppColors.emeraldDark : AppColors.badgeBlue,
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.05),
+                  blurRadius: 3,
+                  offset: const Offset(0, 1),
+                ),
+              ],
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (!isMe && isGroup)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 3),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          message.senderName,
+                          style: TextStyle(
+                            fontWeight: FontWeight.w700,
+                            fontSize: 12.5,
+                            color: isMuse ? AppColors.emeraldDark : AppColors.badgeBlue,
+                          ),
+                        ),
+                        if (isMuse) ...[
+                          const SizedBox(width: 5),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: AppColors.emerald.withValues(alpha: 0.12),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'AI',
+                              style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: AppColors.emeraldDark),
                             ),
                           ),
-                          if (isMuse) ...[
-                            const SizedBox(width: 5),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                              decoration: BoxDecoration(
-                                color: AppColors.emerald.withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: const Text(
-                                'AI',
-                                style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.bold, color: AppColors.emeraldDark),
-                              ),
-                            ),
-                          ],
                         ],
+                      ],
+                    ),
+                  ),
+                if (message.media != null) _buildMediaPreview(context, message.media!),
+                if (message.media == null || !message.media!.isAudio || (message.content != message.media!.originalName && message.content != 'رسالة صوتية'))
+                  _buildHighlightedText(message.content),
+                const SizedBox(height: 3),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Text(
+                      _formatTime(message.createdAt),
+                      style: const TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
+                    ),
+                    if (isMe) ...[
+                      const SizedBox(width: 4),
+                      WhatsAppCheckmarks(status: message.status, size: 15),
+                    ],
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        if (grouped.isNotEmpty)
+          Transform.translate(
+            offset: const Offset(0, -4),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              child: Wrap(
+                spacing: 4,
+                children: grouped.entries.map((entry) {
+                  return InkWell(
+                    onTap: () => onReact(entry.key),
+                    borderRadius: BorderRadius.circular(14),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: AppColors.border),
+                        boxShadow: [BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 2)],
+                      ),
+                      child: Text(
+                        entry.value.length > 1 ? '${entry.key} ${entry.value.length}' : entry.key,
+                        style: const TextStyle(fontSize: 12),
                       ),
                     ),
-                  if (message.media != null) _buildMediaPreview(context, message.media!),
-                  _buildHighlightedText(message.content),
-                  const SizedBox(height: 3),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      Text(
-                        _formatTime(message.createdAt),
-                        style: const TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
-                      ),
-                      if (isMe) ...[
-                        const SizedBox(width: 4),
-                        WhatsAppCheckmarks(status: message.status, size: 15),
-                      ],
-                    ],
-                  ),
-                ],
+                  );
+                }).toList(),
               ),
             ),
           ),
-          if (grouped.isNotEmpty)
-            Transform.translate(
-              offset: const Offset(0, -4),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: Wrap(
-                  spacing: 4,
-                  children: grouped.entries.map((entry) {
-                    return InkWell(
-                      onTap: () => onReact(entry.key),
-                      borderRadius: BorderRadius.circular(14),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                        decoration: BoxDecoration(
-                          color: Colors.white,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(color: AppColors.border),
-                          boxShadow: [
-                            BoxShadow(color: Colors.black.withValues(alpha: 0.05), blurRadius: 2),
-                          ],
-                        ),
-                        child: Text(
-                          entry.value.length > 1 ? '${entry.key} ${entry.value.length}' : entry.key,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    );
-                  }).toList(),
-                ),
-              ),
+      ],
+    );
+
+    if (!isMe && isGroup) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.end,
+          mainAxisAlignment: MainAxisAlignment.start,
+          children: [
+            MuseAvatar(
+              avatarKey: isMuse ? (senderAvatarKey ?? 'muse_01') : null,
+              networkUrl: senderAvatarUrl,
+              fallbackLetter: message.senderName,
+              radius: 16,
             ),
-        ],
+            const SizedBox(width: 6),
+            Flexible(child: bubbleColumn),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+      child: Align(
+        alignment: isMe ? AlignmentDirectional.centerEnd : AlignmentDirectional.centerStart,
+        child: bubbleColumn,
       ),
     );
   }
@@ -237,6 +267,13 @@ class MessageBubble extends StatelessWidget {
       );
     }
 
+    if (media.isAudio) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: _AudioMessagePlayer(url: fullUrl),
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.only(bottom: 6),
       child: InkWell(
@@ -280,9 +317,7 @@ class MessageBubble extends StatelessWidget {
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.white,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
       builder: (_) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 18),
         child: Column(
@@ -327,8 +362,117 @@ class MessageBubble extends StatelessWidget {
     final dt = DateTime.tryParse(iso.replaceFirst(' ', 'T'));
     if (dt == null) return '';
     final local = dt.toLocal();
-    final h = local.hour.toString().padLeft(2, '0');
-    final m = local.minute.toString().padLeft(2, '0');
-    return '$h:$m';
+    return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
+  }
+}
+
+class _AudioMessagePlayer extends StatefulWidget {
+  final String url;
+
+  const _AudioMessagePlayer({required this.url});
+
+  @override
+  State<_AudioMessagePlayer> createState() => _AudioMessagePlayerState();
+}
+
+class _AudioMessagePlayerState extends State<_AudioMessagePlayer> {
+  final AudioPlayer _player = AudioPlayer();
+  bool _playing = false;
+  Duration _pos = Duration.zero;
+  Duration _dur = Duration.zero;
+
+  @override
+  void initState() {
+    super.initState();
+    _player.onPlayerStateChanged.listen((s) {
+      if (mounted) setState(() => _playing = s == PlayerState.playing);
+    });
+    _player.onDurationChanged.listen((d) {
+      if (mounted) setState(() => _dur = d);
+    });
+    _player.onPositionChanged.listen((p) {
+      if (mounted) setState(() => _pos = p);
+    });
+    _player.onPlayerComplete.listen((_) {
+      if (mounted) {
+        setState(() {
+          _playing = false;
+          _pos = Duration.zero;
+        });
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _player.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggle() async {
+    if (_playing) {
+      await _player.pause();
+    } else {
+      await _player.play(UrlSource(widget.url));
+    }
+  }
+
+  String _fmt(Duration d) {
+    final m = d.inMinutes.toString().padLeft(2, '0');
+    final s = (d.inSeconds % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final maxMs = _dur.inMilliseconds > 0 ? _dur.inMilliseconds.toDouble() : 1.0;
+    final valMs = _pos.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
+
+    return SizedBox(
+      width: 220,
+      child: Row(
+        children: [
+          CircleAvatar(
+            radius: 19,
+            backgroundColor: AppColors.emerald,
+            child: IconButton(
+              padding: EdgeInsets.zero,
+              icon: Icon(_playing ? Icons.pause_rounded : Icons.play_arrow_rounded, color: Colors.white, size: 22),
+              onPressed: _toggle,
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    trackHeight: 3,
+                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                    overlayShape: SliderComponentShape.noOverlay,
+                  ),
+                  child: Slider(
+                    value: valMs,
+                    min: 0,
+                    max: maxMs,
+                    activeColor: AppColors.emeraldDark,
+                    inactiveColor: AppColors.border,
+                    onChanged: (v) => _player.seek(Duration(milliseconds: v.toInt())),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Text(
+                    _dur.inSeconds > 0 ? '${_fmt(_pos)} / ${_fmt(_dur)}' : 'رسالة صوتية 🎙️',
+                    style: const TextStyle(fontSize: 10.5, color: AppColors.textSecondary),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 }

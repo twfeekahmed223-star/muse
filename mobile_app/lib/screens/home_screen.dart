@@ -6,6 +6,7 @@ import '../services/api_service.dart';
 import '../services/notification_service.dart';
 import '../services/socket_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/developer_contact_footer.dart';
 import '../widgets/message_bubble.dart';
 import '../widgets/muse_avatar.dart';
 import 'admin_users_screen.dart';
@@ -33,12 +34,18 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription? _statusSub;
   StreamSubscription? _msgStatusSub;
   StreamSubscription? _inviteSub;
+  Timer? _syncTimer;
+  final Map<String, String> _knownLastMsgIds = {};
 
   @override
   void initState() {
     super.initState();
+    NotificationService.instance.requestPermission();
     SocketService.instance.connect();
-    _loadAll();
+    _loadAll(initial: true);
+
+    // Periodic 10s sync fallback so notifications & unread counts work even if socket drops
+    _syncTimer = Timer.periodic(const Duration(seconds: 10), (_) => _syncAndNotify());
 
     _roomSub = SocketService.instance.onRoomUpdated.listen((ev) {
       _loadRoomsOnly();
@@ -48,11 +55,13 @@ class _HomeScreenState extends State<HomeScreen> {
         final me = ApiService.instance.currentUser;
         final isFromOther = msg.senderType != 'system' && !(msg.senderType == 'user' && msg.senderId == me?.id);
         if (isFromOther) {
+          _knownLastMsgIds[msg.roomId] = msg.id;
           final roomName = (ev['room_name'] ?? msg.senderName).toString();
           final roomType = (ev['room_type'] ?? 'dm').toString();
           final title = roomType == 'group' ? roomName : msg.senderName;
           final body = roomType == 'group' ? '${msg.senderName}: ${msg.content}' : msg.content;
           NotificationService.instance.showMessageNotification(
+            messageId: msg.id,
             roomId: msg.roomId,
             title: title,
             body: body,
@@ -87,6 +96,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   void dispose() {
+    _syncTimer?.cancel();
     _roomSub?.cancel();
     _statusSub?.cancel();
     _msgStatusSub?.cancel();
@@ -94,15 +104,49 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  Future<void> _loadAll() async {
+  Future<void> _loadAll({bool initial = false}) async {
     setState(() => _loading = true);
-    await Future.wait([_loadRoomsOnly(), _loadPendingInvitesCount()]);
+    await Future.wait([_loadRoomsOnly(recordKnown: initial), _loadPendingInvitesCount()]);
     if (mounted) setState(() => _loading = false);
   }
 
-  Future<void> _loadRoomsOnly() async {
+  Future<void> _syncAndNotify() async {
     try {
       final list = await ApiService.instance.fetchRooms();
+      final me = ApiService.instance.currentUser;
+      for (final r in list) {
+        final last = r.lastMessage;
+        if (last == null) continue;
+        final prevId = _knownLastMsgIds[r.id];
+        _knownLastMsgIds[r.id] = last.id;
+        final isFromOther = last.senderType != 'system' && !(last.senderType == 'user' && last.senderId == me?.id);
+        if (prevId != null && prevId != last.id && isFromOther) {
+          NotificationService.instance.showMessageNotification(
+            messageId: last.id,
+            roomId: r.id,
+            title: r.isGroup ? r.name : last.senderName,
+            body: r.isGroup ? '${last.senderName}: ${last.content}' : last.content,
+          );
+        }
+      }
+      final invites = await ApiService.instance.fetchPendingInvites();
+      if (mounted) {
+        setState(() {
+          _rooms = list;
+          _pendingInvitesCount = invites.length;
+        });
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _loadRoomsOnly({bool recordKnown = false}) async {
+    try {
+      final list = await ApiService.instance.fetchRooms();
+      if (recordKnown) {
+        for (final r in list) {
+          if (r.lastMessage != null) _knownLastMsgIds[r.id] = r.lastMessage!.id;
+        }
+      }
       if (mounted) setState(() => _rooms = list);
     } catch (_) {}
   }
@@ -309,6 +353,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   MaterialPageRoute(builder: (_) => const ProfileScreen()),
                 );
                 if (changed == true && mounted) setState(() {});
+              } else if (v == 'test_notif') {
+                await NotificationService.instance.sendTestNotification();
               } else if (v == 'admin') {
                 Navigator.push(context, MaterialPageRoute(builder: (_) => const AdminUsersScreen()));
               } else if (v == 'logout') {
@@ -320,6 +366,7 @@ class _HomeScreenState extends State<HomeScreen> {
             },
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'profile', child: Text('تغيير صورتي واسمي')),
+              const PopupMenuItem(value: 'test_notif', child: Text('تجربة الإشعارات 🔔')),
               if (me?.isAdmin == true)
                 const PopupMenuItem(value: 'admin', child: Text('قاعدة بيانات المستخدمين')),
               const PopupMenuItem(value: 'logout', child: Text('تسجيل الخروج')),
@@ -391,6 +438,7 @@ class _HomeScreenState extends State<HomeScreen> {
                               contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
                               leading: MuseAvatar(
                                 avatarKey: r.avatarKey,
+                                networkUrl: r.avatarUrl,
                                 radius: 26,
                                 showOnlineDot: isOnlineMuse,
                               ),
@@ -468,6 +516,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ),
           ),
+          const DeveloperContactFooter(),
         ],
       ),
       floatingActionButton: Column(

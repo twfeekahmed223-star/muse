@@ -407,6 +407,24 @@ class ApiService {
     return _parse(res);
   }
 
+  Future<void> updateRoomAvatarKey(String roomId, String avatarKey) async {
+    final res = await _client.patch(
+      _uri('/api/rooms/$roomId'),
+      headers: _headers,
+      body: jsonEncode({'avatar_key': avatarKey}),
+    );
+    _parse(res);
+  }
+
+  Future<void> uploadRoomAvatar(String roomId, String filename, Uint8List bytes) async {
+    final req = http.MultipartRequest('POST', _uri('/api/rooms/$roomId/avatar'));
+    if (token != null) req.headers['Authorization'] = 'Bearer $token';
+    req.files.add(http.MultipartFile.fromBytes('file', bytes, filename: filename));
+    final streamed = await _client.send(req);
+    final res = await http.Response.fromStream(streamed);
+    _parse(res);
+  }
+
   Future<void> setDelegation({
     required String roomId,
     required String museId,

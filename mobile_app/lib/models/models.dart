@@ -162,7 +162,7 @@ class RoomMember {
       case 'host':
         return 'مضيف';
       case 'muse':
-        return 'ميوز AI';
+        return 'AI';
       default:
         return 'عضو';
     }
@@ -191,6 +191,7 @@ class MuseAgent {
   final String handle;
   final String rolePrompt;
   final String avatarKey;
+  final String avatarUrl;
   final String status;
   final bool isSimulated;
   final String? dmRoomId;
@@ -203,6 +204,7 @@ class MuseAgent {
     required this.handle,
     required this.rolePrompt,
     required this.avatarKey,
+    this.avatarUrl = '',
     required this.status,
     required this.isSimulated,
     this.dmRoomId,
@@ -218,6 +220,7 @@ class MuseAgent {
         handle: j['handle'] ?? '',
         rolePrompt: j['role_prompt'] ?? '',
         avatarKey: j['avatar_key'] ?? 'muse_01',
+        avatarUrl: j['avatar_url'] ?? '',
         status: j['status'] ?? 'pending',
         isSimulated: j['is_simulated'] == true || j['is_simulated'] == 1,
         dmRoomId: j['dm_room_id'],
@@ -271,6 +274,7 @@ class MediaAttachment {
   });
 
   bool get isImage => category == 'image';
+  bool get isAudio => category == 'audio';
 
   factory MediaAttachment.fromJson(Map<String, dynamic> j) => MediaAttachment(
         id: j['id'] ?? '',
@@ -354,6 +358,7 @@ class ChatRoom {
   final String name;
   final String description;
   final String avatarKey;
+  final String avatarUrl;
   final String createdBy;
   final String myRole;
   final String inviteCode;
@@ -373,6 +378,7 @@ class ChatRoom {
     required this.name,
     required this.description,
     required this.avatarKey,
+    this.avatarUrl = '',
     required this.createdBy,
     this.myRole = 'member',
     required this.inviteCode,
@@ -396,6 +402,7 @@ class ChatRoom {
         name: j['name'] ?? '',
         description: j['description'] ?? '',
         avatarKey: j['avatar_key'] ?? 'muse_01',
+        avatarUrl: j['avatar_url'] ?? '',
         createdBy: j['created_by'] ?? '',
         myRole: j['my_role'] ?? 'member',
         inviteCode: j['invite_code'] ?? '',

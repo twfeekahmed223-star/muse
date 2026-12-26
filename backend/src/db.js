@@ -208,10 +208,12 @@ async function initDb() {
   await ensureColumn('users', 'role', "TEXT DEFAULT 'user'");
   await ensureColumn('users', 'last_login_at', 'TEXT');
   await ensureColumn('muses', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('muses', 'avatar_url', "TEXT DEFAULT ''");
   await ensureColumn('muses', 'ai_api_key', "TEXT DEFAULT ''");
   await ensureColumn('muses', 'ai_base_url', "TEXT DEFAULT ''");
   await ensureColumn('muses', 'ai_model', "TEXT DEFAULT ''");
   await ensureColumn('rooms', 'avatar_key', "TEXT DEFAULT 'muse_01'");
+  await ensureColumn('rooms', 'avatar_url', "TEXT DEFAULT ''");
   await ensureColumn('room_members', 'last_read_seq', 'INTEGER DEFAULT 0');
   await ensureColumn('messages', 'status', "TEXT DEFAULT 'sent'");
 }
@@ -222,7 +224,7 @@ async function getRoomMembersDetailed(roomId) {
             u.username AS u_username, u.display_name AS u_display_name, u.avatar_color AS u_color,
             u.avatar_url AS u_avatar_url,
             m.name AS m_name, m.handle AS m_handle, m.owner_id AS m_owner_id, m.status AS m_status,
-            m.avatar_emoji AS m_emoji, m.avatar_key AS m_avatar_key, m.avatar_color AS m_color,
+            m.avatar_emoji AS m_emoji, m.avatar_key AS m_avatar_key, m.avatar_url AS m_avatar_url, m.avatar_color AS m_color,
             m.role_prompt AS m_role_prompt, m.is_simulated AS m_is_simulated, m.last_seen_at AS m_last_seen_at,
             mo.display_name AS m_owner_name, mo.username AS m_owner_username
      FROM room_members rm
@@ -258,6 +260,7 @@ async function getRoomMembersDetailed(roomId) {
       owner_username: r.m_owner_username || '',
       status: r.m_status || 'pending',
       avatar_key: r.m_avatar_key || 'muse_01',
+      avatar_url: r.m_avatar_url || '',
       avatar_emoji: r.m_emoji || 'muse_01',
       avatar_color: r.m_color || '#00A884',
       role_prompt: r.m_role_prompt || '',

@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -162,10 +165,10 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
         shrinkWrap: true,
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('اختر ميوز من حسابك لإضافته للجروب', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5)),
+          const Text('اختر AI من حسابك لإضافته للجروب', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15.5)),
           const SizedBox(height: 10),
           ...available.map((m) => ListTile(
-                leading: MuseAvatar(avatarKey: m.avatarKey, radius: 20, showOnlineDot: m.isOnline),
+                leading: MuseAvatar(avatarKey: m.avatarKey, networkUrl: m.avatarUrl, radius: 20, showOnlineDot: m.isOnline),
                 title: Text(m.name, style: const TextStyle(fontWeight: FontWeight.w600)),
                 subtitle: Text(m.isOnline ? 'متصل الآن' : 'في انتظار الربط'),
                 onTap: () => Navigator.pop(context, m),
@@ -318,6 +321,57 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
     );
   }
 
+  Future<void> _showChangeRoomAvatarSheet(String currentKey) async {
+    String selectedKey = currentKey;
+    await showModalBottomSheet(
+      context: context,
+      backgroundColor: Colors.white,
+      isScrollControlled: true,
+      shape: const RoundedRectangleBorder(borderRadius: BorderRadius.vertical(top: Radius.circular(20))),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setS) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('تغيير الصورة', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16)),
+              const SizedBox(height: 12),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  final res = await FilePicker.platform.pickFiles(type: FileType.image, withData: true);
+                  if (res == null || res.files.isEmpty) return;
+                  final f = res.files.first;
+                  Uint8List? bytes = f.bytes;
+                  if (bytes == null && f.path != null && !kIsWeb) {
+                    bytes = await File(f.path!).readAsBytes();
+                  }
+                  if (bytes == null) return;
+                  if (ctx.mounted) Navigator.pop(ctx);
+                  await ApiService.instance.uploadRoomAvatar(widget.roomId, f.name, bytes);
+                  await _load();
+                },
+                icon: const Icon(Icons.photo_library_outlined),
+                label: const Text('اختيار صورة من معرض الهاتف'),
+              ),
+              const SizedBox(height: 14),
+              const Text('أو اختر أفاتار جاهز:', style: TextStyle(color: AppColors.textSecondary, fontSize: 13)),
+              const SizedBox(height: 8),
+              MuseAvatarPicker(
+                selectedKey: selectedKey,
+                onSelected: (k) async {
+                  setS(() => selectedKey = k);
+                  Navigator.pop(ctx);
+                  await ApiService.instance.updateRoomAvatarKey(widget.roomId, k);
+                  await _load();
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   void _openImageViewer(String url, String title) {
     showDialog(
       context: context,
@@ -392,7 +446,30 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
                         padding: const EdgeInsets.fromLTRB(16, 20, 16, 18),
                         child: Column(
                           children: [
-                            MuseAvatar(avatarKey: room?['avatar_key'] ?? 'muse_01', radius: 44),
+                            GestureDetector(
+                              onTap: (myRole == 'owner' || myRole == 'admin')
+                                  ? () => _showChangeRoomAvatarSheet((room?['avatar_key'] ?? 'muse_01').toString())
+                                  : null,
+                              child: Stack(
+                                children: [
+                                  MuseAvatar(
+                                    avatarKey: room?['avatar_key'] ?? 'muse_01',
+                                    networkUrl: room?['avatar_url'],
+                                    radius: 44,
+                                  ),
+                                  if (myRole == 'owner' || myRole == 'admin')
+                                    const Positioned(
+                                      right: 0,
+                                      bottom: 0,
+                                      child: CircleAvatar(
+                                        radius: 15,
+                                        backgroundColor: AppColors.emerald,
+                                        child: Icon(Icons.camera_alt_outlined, color: Colors.white, size: 16),
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
                             const SizedBox(height: 12),
                             Text(
                               room?['name'] ?? widget.roomName,
@@ -419,7 +496,7 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
                                   if (canInviteHuman)
                                     _actionButton(Icons.person_add_alt_1_outlined, 'دعوة شخص', _inviteHumanDialog),
                                   if (canAddMuse)
-                                    _actionButton(Icons.auto_awesome_outlined, 'إضافة ميوز', _addMyMuseDialog),
+                                    _actionButton(Icons.smart_toy_outlined, 'إضافة AI', _addMyMuseDialog),
                                   _actionButton(Icons.copy_rounded, 'كود الدعوة', _copyInviteCode),
                                   if (canInviteHuman)
                                     _actionButton(Icons.refresh_rounded, 'تغيير الرابط', _resetInviteLink),
@@ -481,7 +558,7 @@ class _RoomInfoScreenState extends State<RoomInfoScreen> {
                               final isMe = m.id == me?.id;
                               return ListTile(
                                 leading: m.isMuse
-                                    ? MuseAvatar(avatarKey: m.avatarKey, radius: 22, showOnlineDot: m.isOnline)
+                                    ? MuseAvatar(avatarKey: m.avatarKey, networkUrl: m.avatarUrl, radius: 22, showOnlineDot: m.isOnline)
                                     : MuseAvatar(networkUrl: m.avatarUrl, fallbackLetter: m.name, radius: 22),
                                 title: Text(
                                   isMe ? '${m.name} (أنت)' : m.name,
